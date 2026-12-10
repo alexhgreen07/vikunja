@@ -2200,6 +2200,77 @@ func setTaskDatesFromCurrentDateRepeat(oldTask, newTask *Task) {
 	newTask.Done = false
 }
 
+// setTaskDatesRuleRepeat re-opens a task whose repeat_rule is set, computing
+// the next occurrence with the recurrence engine (design 4.1 of the RRULE
+// epic). It sits beside the legacy setTaskDates* helpers and is selected by
+// updateDone when RepeatRule is non-empty; the rule supersedes the legacy
+// repeat_after/repeat_mode fields for recurrence (design 3.2).
+//
+// The anchor is the task's due date (repeat_mode 0, the default) or now
+// (repeat_mode 2, and also a rule task without a due date, which has no
+// better anchor). Occurrences are walked to the first one strictly after
+// now, so a task marked done late re-opens at the next future occurrence
+// (catch-up) instead of replaying every missed one.
+//
+// When the rule is exhausted (COUNT/UNTIL ran out, or it can never match)
+// the task stays done: the rule ran out, so the task is finally done, and no
+// date is touched.
+//
+// Reminders and start/end dates delta-shift by newDue.Sub(oldDue), keeping
+// their relative offsets (the "keep the difference" philosophy of
+// setTaskDatesFromCurrentDateRepeat): reminders keep their offset from the
+// due date, start/end keep their span. A rule task without a due date has no
+// delta reference and re-opens with its dates untouched.
+//
+// An invalid rule cannot be stored through the API (write-time validation
+// rejects it); if one is found in storage anyway (direct database edit), it
+// is logged and the task stays done rather than guessing a schedule.
+func setTaskDatesRuleRepeat(oldTask, newTask *Task) {
+	now := time.Now()
+
+	anchor := oldTask.DueDate
+	if anchor.IsZero() || oldTask.RepeatMode == TaskRepeatModeFromCurrentDate {
+		anchor = now
+	}
+
+	next, exhausted, err := recurrence.NextAfter(oldTask.RepeatRule, anchor, now)
+	if err != nil {
+		log.Errorf("[RECURRENCE] task %d has an invalid repeat_rule %q and stays done: %v", oldTask.ID, oldTask.RepeatRule, err)
+		return
+	}
+	if exhausted {
+		// The rule ran out: Done stays true, no date changes.
+		return
+	}
+
+	if oldTask.DueDate.IsZero() {
+		// No due date means no delta reference: re-open with the dates as
+		// they are (design 4.1). Reminders carry over unshifted, mirroring
+		// the legacy helpers' copy contract (the Update flow backfills them
+		// from storage anyway; this keeps synthetic callers honest).
+		newTask.Reminders = oldTask.Reminders
+		newTask.Done = false
+		return
+	}
+
+	newTask.DueDate = next
+	delta := next.Sub(oldTask.DueDate)
+
+	newTask.Reminders = oldTask.Reminders
+	for _, r := range newTask.Reminders {
+		r.Reminder = r.Reminder.Add(delta)
+	}
+
+	if !oldTask.StartDate.IsZero() {
+		newTask.StartDate = oldTask.StartDate.Add(delta)
+	}
+	if !oldTask.EndDate.IsZero() {
+		newTask.EndDate = oldTask.EndDate.Add(delta)
+	}
+
+	newTask.Done = false
+}
+
 // shiftTime moves t by the same offset that takes from to to.
 // time.Time.Sub saturates at ~292 years, so for larger spans the offset is
 // applied as whole years plus a small remainder instead of one Duration.
@@ -2237,13 +2308,20 @@ func updateDone(oldTask *Task, newTask *Task) (updateDoneAt bool) {
 	doneStatusChanged := oldTask.Done != newTask.Done
 
 	if !oldTask.Done && newTask.Done {
-		switch oldTask.RepeatMode {
-		case TaskRepeatModeMonth:
-			setTaskDatesMonthRepeat(oldTask, newTask)
-		case TaskRepeatModeFromCurrentDate:
-			setTaskDatesFromCurrentDateRepeat(oldTask, newTask)
-		case TaskRepeatModeDefault:
-			setTaskDatesDefault(oldTask, newTask)
+		if oldTask.RepeatRule != "" {
+			// A stored rule supersedes the legacy interval fields for
+			// recurrence (design 3.2); they stay untouched as the fallback
+			// should the rule ever be cleared.
+			setTaskDatesRuleRepeat(oldTask, newTask)
+		} else {
+			switch oldTask.RepeatMode {
+			case TaskRepeatModeMonth:
+				setTaskDatesMonthRepeat(oldTask, newTask)
+			case TaskRepeatModeFromCurrentDate:
+				setTaskDatesFromCurrentDateRepeat(oldTask, newTask)
+			case TaskRepeatModeDefault:
+				setTaskDatesDefault(oldTask, newTask)
+			}
 		}
 
 		// A recurring task reopens for its next occurrence, so its checklist starts fresh.
