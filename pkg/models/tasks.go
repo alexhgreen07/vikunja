@@ -33,6 +33,7 @@ import (
 	"code.vikunja.io/api/pkg/events"
 	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/log"
+	"code.vikunja.io/api/pkg/recurrence"
 	"code.vikunja.io/api/pkg/user"
 	"code.vikunja.io/api/pkg/utils"
 	"code.vikunja.io/api/pkg/web"
@@ -66,13 +67,47 @@ func validateRepeatAfter(repeatAfter int64) error {
 	return nil
 }
 
+// validateRepeatRule enforces the rules on the repeat_rule field: an empty
+// rule means legacy behavior, the monthly repeat mode conflicts with a rule
+// (a monthly RRULE fully supersedes it), and the rule itself is validated and
+// normalized in place by the recurrence package.
+func validateRepeatRule(t *Task) error {
+	if t.RepeatRule == "" {
+		return nil
+	}
+
+	if t.RepeatMode == TaskRepeatModeMonth {
+		return ErrInvalidTaskRepeatRule{
+			Rule:   t.RepeatRule,
+			Reason: "repeat_mode 1 (monthly) cannot be combined with repeat_rule; a monthly RRULE fully supersedes the legacy monthly mode, so clear one of them",
+		}
+	}
+
+	normalized, err := recurrence.Validate(t.RepeatRule)
+	if err != nil {
+		reason := err.Error()
+		var invalidRule recurrence.ErrInvalidRRule
+		if errors.As(err, &invalidRule) {
+			reason = invalidRule.Reason
+		}
+		return ErrInvalidTaskRepeatRule{Rule: t.RepeatRule, Reason: reason}
+	}
+
+	t.RepeatRule = normalized
+	return nil
+}
+
 // validateTaskForCreation holds the model-level rules; the `valid:` tags are enforced at the API boundary only, sparing internal callers which just copy data.
 func validateTaskForCreation(t *Task) error {
 	if t.Title == "" {
 		return ErrTaskCannotBeEmpty{}
 	}
 
-	return validateRepeatAfter(t.RepeatAfter)
+	if err := validateRepeatAfter(t.RepeatAfter); err != nil {
+		return err
+	}
+
+	return validateRepeatRule(t)
 }
 
 const MaxTaskTitleLength = 1000
@@ -112,6 +147,8 @@ type Task struct {
 	RepeatAfter int64 `xorm:"bigint INDEX null" json:"repeat_after" valid:"range(0|9223372036854775807)" doc:"The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount."`
 	// Can have three possible values which will trigger when the task is marked as done: 0 = repeats after the amount specified in repeat_after, 1 = repeats all dates each months (ignoring repeat_after), 3 = repeats from the current date rather than the last set date.
 	RepeatMode TaskRepeatMode `xorm:"not null default 0" json:"repeat_mode" doc:"How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date."`
+	// The RRULE value defining when this repeating task re-opens after being marked done. Validated and stored in canonical form; empty means the legacy repeat_after/repeat_mode fields are used.
+	RepeatRule string `xorm:"TEXT null" json:"repeat_rule" doc:"RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set."`
 	// The task priority. Can be anything you want, it is possible to sort by this later.
 	Priority int64 `xorm:"bigint null" json:"priority"`
 	// When this task starts.
@@ -238,7 +275,8 @@ func (t *Task) GetFrontendURL() string {
 }
 
 func (t *Task) isRepeating() bool {
-	return t.RepeatAfter > 0 ||
+	return t.RepeatRule != "" ||
+		t.RepeatAfter > 0 ||
 		t.RepeatMode == TaskRepeatModeMonth
 }
 
@@ -1476,6 +1514,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 		"project_id",
 		"bucket_id",
 		"repeat_mode",
+		"repeat_rule",
 		"cover_image_attachment_id",
 	}
 
@@ -1544,6 +1583,9 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 		if !fieldSet["repeat_mode"] {
 			t.RepeatMode = ot.RepeatMode
 		}
+		if !fieldSet["repeat_rule"] {
+			t.RepeatRule = ot.RepeatRule
+		}
 		if !fieldSet["cover_image_attachment_id"] {
 			t.CoverImageAttachmentID = ot.CoverImageAttachmentID
 		}
@@ -1563,6 +1605,10 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 	}
 
 	if err := validateRepeatAfter(t.RepeatAfter); err != nil {
+		return err
+	}
+
+	if err := validateRepeatRule(t); err != nil {
 		return err
 	}
 
@@ -1782,6 +1828,10 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 	// Repeat after
 	if t.RepeatAfter == 0 {
 		ot.RepeatAfter = 0
+	}
+	// Repeat rule
+	if t.RepeatRule == "" {
+		ot.RepeatRule = ""
 	}
 	// Start date
 	if t.StartDate.IsZero() {
