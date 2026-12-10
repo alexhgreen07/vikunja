@@ -24,8 +24,10 @@ import (
 	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/models"
+	"code.vikunja.io/api/pkg/recurrence"
 	ics "github.com/arran4/golang-ical"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"gopkg.in/d4l3k/messagediff.v1"
 )
 
@@ -126,6 +128,58 @@ END:VCALENDAR`,
 						Title: "cat2",
 					},
 				},
+				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
+			},
+		},
+		{
+			name: "With RRULE normalizes into repeat_rule",
+			args: args{content: `BEGIN:VCALENDAR
+VERSION:2.0
+X-PUBLISHED-TTL:PT4H
+X-WR-CALNAME:test
+PRODID:-//RandomProdID which is not random//EN
+BEGIN:VTODO
+UID:randomuid
+DTSTAMP:20181201T011204
+SUMMARY:Todo #1
+DESCRIPTION:Lorem Ipsum
+RRULE:FREQ=MONTHLY;BYDAY=2MO
+LAST-MODIFIED:00010101T000000
+END:VTODO
+END:VCALENDAR`,
+			},
+			wantVTask: &models.Task{
+				Title:       "Todo #1",
+				UID:         "randomuid",
+				Description: "Lorem Ipsum",
+				// The fork's canonical form signs the BYDAY ordinal (design 6.2).
+				RepeatRule: "FREQ=MONTHLY;BYDAY=+2MO",
+				Updated:    time.Unix(1543626724, 0).In(config.GetTimeZone()),
+			},
+		},
+		{
+			name: "With an invalid RRULE the task still imports without a rule",
+			args: args{content: `BEGIN:VCALENDAR
+VERSION:2.0
+X-PUBLISHED-TTL:PT4H
+X-WR-CALNAME:test
+PRODID:-//RandomProdID which is not random//EN
+BEGIN:VTODO
+UID:randomuid
+DTSTAMP:20181201T011204
+SUMMARY:Todo #1
+DESCRIPTION:Lorem Ipsum
+RRULE:FREQ=HOURLY
+LAST-MODIFIED:00010101T000000
+END:VTODO
+END:VCALENDAR`,
+			},
+			wantVTask: &models.Task{
+				Title:       "Todo #1",
+				UID:         "randomuid",
+				Description: "Lorem Ipsum",
+				// A bad rule must not sink the whole VTODO (design 6.2): the
+				// task imports with its other fields, RepeatRule stays empty.
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
 		},
@@ -867,6 +921,55 @@ END:VCALENDAR`,
 			if diff, equal := messagediff.PrettyDiff(gotTask, tt.wantVTask); !equal {
 				t.Errorf("ParseTaskFromVTODO()\n gotVTask = %v\n want %v\n diff = %s", gotTask, tt.wantVTask, diff)
 			}
+		})
+	}
+}
+
+// TestRepeatRuleRoundTrip pins the CalDAV interop fixed point (design 6.3):
+// export emits the stored canonical rule verbatim, import re-normalizes it
+// through the same Validate, so export -> import -> export yields identical
+// bytes for every rule in the corpus.
+func TestRepeatRuleRoundTrip(t *testing.T) {
+	rules := []string{
+		"FREQ=DAILY",
+		"FREQ=WEEKLY;BYDAY=MO,WE,FR",
+		"FREQ=MONTHLY;BYDAY=2MO",
+		"FREQ=MONTHLY;BYMONTHDAY=-1",
+		"FREQ=YEARLY",
+		"FREQ=MONTHLY;INTERVAL=3;COUNT=10",
+		"FREQ=MONTHLY;BYMONTHDAY=15;UNTIL=20300101T000000Z",
+		"FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU",
+	}
+
+	for _, rule := range rules {
+		t.Run(rule, func(t *testing.T) {
+			normalized, err := recurrence.Validate(rule)
+			require.NoError(t, err)
+
+			// Export: the stored canonical rule renders verbatim.
+			cfg := &Config{Name: "test", ProdID: "prod"}
+			first := ParseTodos(cfg, []*Todo{{
+				Summary:    "round trip",
+				UID:        "round-trip-uid",
+				Timestamp:  time.Unix(1543626724, 0),
+				RepeatRule: normalized,
+			}})
+			require.Contains(t, first, "RRULE:"+normalized)
+
+			// Import: the rendered VTODO parses back to the same canonical
+			// string (normalization is a fixed point).
+			parsed, err := ParseTaskFromVTODO(first)
+			require.NoError(t, err)
+			require.Equal(t, normalized, parsed.RepeatRule)
+
+			// Export again: byte-identical output.
+			second := ParseTodos(cfg, []*Todo{{
+				Summary:    "round trip",
+				UID:        "round-trip-uid",
+				Timestamp:  time.Unix(1543626724, 0),
+				RepeatRule: parsed.RepeatRule,
+			}})
+			assert.Equal(t, first, second)
 		})
 	}
 }

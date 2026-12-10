@@ -24,7 +24,7 @@ import (
 	"xorm.io/xorm"
 )
 
-// A PUT replaces what the renderer writes, absent fields included; RRULE is never parsed, so recurrence stays server-owned.
+// A PUT replaces what the renderer writes, absent fields included; recurrence stays server-owned: repeat_after, repeat_mode and repeat_rule are never replaced here (the parser reads an incoming RRULE for the create path, design 6.2, but a PUT keeps the stored schedule).
 // A task needs a title, so an absent SUMMARY keeps the stored one, as on main.
 func replaceOwnedFields(stored *models.Task, parsed *ParsedTodo) {
 	if parsed.Title != "" {

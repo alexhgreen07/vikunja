@@ -496,7 +496,9 @@ func TestReportCalendarQueryTimeRange(t *testing.T) {
 		Due(time.Date(2033, time.January, 3, 10, 0, 0, 0, time.UTC)).
 		Build())
 	require.Equal(t, http.StatusCreated, rec.Code, "Body:\n%s", rec.Body.String())
-	// A PUT does not read RRULE.
+	// A PUT-replace does not read RRULE (recurrence stays server-owned on
+	// replace; only the create path imports it, design 6.2), so the stored
+	// schedule is set directly in the DB.
 	s := db.NewSession()
 	defer s.Close()
 	_, err := s.Where(builder.Eq{"uid": "time-range-repeating"}).

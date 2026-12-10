@@ -68,6 +68,7 @@ type Todo struct {
 	Duration    time.Duration
 	RepeatAfter int64
 	RepeatMode  models.TaskRepeatMode
+	RepeatRule  string
 	Alarms      []Alarm
 
 	Created time.Time
@@ -100,7 +101,7 @@ func todoDates(t *Todo) TodoDates {
 		End:     rendered(t.End),
 		Due:     rendered(t.DueDate),
 		Created: rendered(t.Created),
-		Repeats: t.RepeatAfter > 0 || t.RepeatMode == models.TaskRepeatModeMonth,
+		Repeats: t.RepeatRule != "" || t.RepeatAfter > 0 || t.RepeatMode == models.TaskRepeatModeMonth,
 	}
 	// A reopened repeating task keeps done_at; a COMPLETED would have clients complete it again.
 	if t.Done {
@@ -312,10 +313,16 @@ PRIORITY:` + strconv.Itoa(mapPriorityToCaldav(t.Priority)))
 		}
 
 		if dates.Repeats {
-			if t.RepeatMode == models.TaskRepeatModeMonth {
+			switch {
+			case t.RepeatRule != "":
+				// A stored rule exports verbatim (design 6.1): import runs the
+				// same Validate, so export -> import -> export is a fixed point.
+				b.WriteString(`
+RRULE:` + t.RepeatRule)
+			case t.RepeatMode == models.TaskRepeatModeMonth:
 				b.WriteString(`
 RRULE:FREQ=MONTHLY;BYMONTHDAY=` + t.DueDate.Format("02")) // Day of the month
-			} else {
+			default:
 				freq, interval := getRruleFromInterval(t.RepeatAfter)
 				b.WriteString(`
 RRULE:FREQ=` + freq + `;INTERVAL=` + strconv.FormatInt(interval, 10))
