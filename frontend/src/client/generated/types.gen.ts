@@ -2503,6 +2503,10 @@ export type Task = {
      * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
@@ -2849,6 +2853,10 @@ export type TaskReadOneBody = {
      * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
@@ -3577,6 +3585,10 @@ export type TrashedTask = {
      * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
@@ -5277,6 +5289,10 @@ export type TaskWritable = {
      * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The task title. This is what you'll see in the project.
@@ -5382,6 +5398,10 @@ export type TaskReadOneBodyWritable = {
      * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The task title. This is what you'll see in the project.
@@ -5643,6 +5663,10 @@ export type TrashedTaskWritable = {
      * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The task title. This is what you'll see in the project.
