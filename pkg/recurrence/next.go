@@ -127,9 +127,14 @@ func firstIntervalAfter(now time.Time, options rr.ROption) time.Time {
 		return addCalendarMonths(now, interval)
 	case rr.WEEKLY:
 		return now.AddDate(0, 0, 7*interval)
+	case rr.DAILY:
+		return now.AddDate(0, 0, interval)
+	case rr.HOURLY, rr.MINUTELY, rr.SECONDLY:
+		// Unreachable: Validate rejects sub-daily rules (design 3.4.3).
+		// The day step keeps the fallback total should the allowed set
+		// ever grow.
+		return now.AddDate(0, 0, interval)
 	default:
-		// DAILY is the only remaining frequency Validate accepts; the
-		// default keeps the fallback total if the allowed set ever grows.
 		return now.AddDate(0, 0, interval)
 	}
 }
