@@ -141,7 +141,10 @@
 					</span>
 					<span
 						v-if="isRepeating"
+						v-tooltip="repeatTooltip"
 						class="project-task-icon"
+						role="img"
+						:aria-label="repeatTooltip"
 					>
 						<Icon icon="history" />
 					</span>
@@ -240,7 +243,7 @@ import AssigneeList from '@/components/tasks/partials/AssigneeList.vue'
 import {useIntervalFn} from '@vueuse/core'
 import {playPopSound} from '@/helpers/playPop'
 import {isEditorContentEmpty} from '@/helpers/editorContentEmpty'
-import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
+import {isRepeatingTask, repeatTooltipContent} from '@/helpers/repeatRule'
 import {useGlobalNow} from '@/composables/useGlobalNow'
 import {useDelayedLoading} from '@/composables/useDelayedLoading'
 import type {ListViewTaskNode} from '@/helpers/listViewTaskTree'
@@ -271,9 +274,8 @@ const {t} = useI18n({useScope: 'global'})
 
 const task = computed(() => props.theTask)
 
-const isRepeating = computed(() => (task.value.repeat_after ?? 0) > 0
-	|| ((task.value.repeat_after ?? 0) === 0
-		&& task.value.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH))
+const isRepeating = computed(() => isRepeatingTask(task.value))
+const repeatTooltip = computed(() => repeatTooltipContent(task.value, t))
 
 const projectList = useProjects()
 const updateTask = useUpdateTaskMutation(true)

@@ -100,8 +100,11 @@
 					<Icon icon="align-left" />
 				</span>
 				<span
-					v-if="task.repeat_after > 0"
+					v-if="showRepeatIcon"
+					v-tooltip="repeatTooltip"
 					class="icon"
+					role="img"
+					:aria-label="repeatTooltip"
 				>
 					<Icon icon="history" />
 				</span>
@@ -165,7 +168,7 @@ import {playPopSound} from '@/helpers/playPop'
 import {isEditorContentEmpty} from '@/helpers/editorContentEmpty'
 import {useProjects} from '@/composables/useProjects'
 import {useDelayedLoading} from '@/composables/useDelayedLoading'
-import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
+import {isRepeatingTask, repeatTooltipContent} from '@/helpers/repeatRule'
 import {useAuthStore} from '@/stores/auth'
 
 const props = defineProps<{
@@ -210,6 +213,12 @@ const isOverdue = computed(() => (
 
 const showUpdated = computed(() => authStore.settings.frontend_settings.show_kanban_card_updated)
 
+// The repeat icon covers all three recurrence knobs (rule, legacy interval, legacy
+// monthly mode) and carries the #1369 hover tooltip: the humanized rule for rule
+// tasks, the legacy summary otherwise (design 7.3).
+const showRepeatIcon = computed(() => isRepeatingTask(props.task))
+const repeatTooltip = computed(() => repeatTooltipContent(props.task, t))
+
 // The server sets updated to created on creation, so equal values mean the task was never changed.
 const wasUpdated = computed(() => +new Date(props.task.created ?? 0) !== +new Date(props.task.updated ?? 0))
 
@@ -224,7 +233,7 @@ const updatedTooltip = computed(() => {
 })
 
 async function toggleTaskDone(task: TaskResponse) {
-	const isRecurringTask = task.repeat_after > 0 || task.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH
+	const isRecurringTask = isRepeatingTask(task)
 	const wasBeingMarkedDone = !task.done
 	
 	loadingInternal.value = true

@@ -84,8 +84,11 @@
 				<Icon icon="align-left" />
 			</span>
 			<span
-				v-if="(task.repeat_after ?? 0) > 0"
+				v-if="isRepeating"
+				v-tooltip="repeatTooltip"
 				class="project-task-icon"
+				role="img"
+				:aria-label="repeatTooltip"
 			>
 				<Icon icon="history" />
 			</span>
@@ -106,9 +109,11 @@
 
 <script setup lang="ts">
 import {computed} from 'vue'
+import {useI18n} from 'vue-i18n'
 import {parseDateOrNull} from '@/helpers/parseDateOrNull'
 
 import {getHexColor} from '@/helpers/task'
+import {isRepeatingTask, repeatTooltipContent} from '@/helpers/repeatRule'
 import type {Task as ITask} from '@/client/generated'
 
 import PriorityLabel from '@/components/tasks/partials/PriorityLabel.vue'
@@ -130,7 +135,12 @@ const props = withDefaults(defineProps<{
 	showProject: false,
 })
 
+const {t} = useI18n({useScope: 'global'})
+
 const projectList = useProjects()
+
+const isRepeating = computed(() => isRepeatingTask(props.task))
+const repeatTooltip = computed(() => repeatTooltipContent(props.task, t))
 
 const dueDate = computed(() => parseDateOrNull(props.task.due_date))
 // Not a computed: `new Date()` is no reactive dependency, so it would never refresh.

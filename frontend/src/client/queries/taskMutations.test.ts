@@ -373,6 +373,12 @@ describe('task mutations', () => {
 		})
 	})
 
+	it('passes repeat_rule through so a rule persists and an empty string clears it', () => {
+		expect(taskWriteBody({repeat_rule: 'FREQ=WEEKLY;BYDAY=MO'})).toEqual({repeat_rule: 'FREQ=WEEKLY;BYDAY=MO'})
+		expect(taskWriteBody({repeat_rule: ''})).toEqual({repeat_rule: ''})
+		expect(taskWriteBody({repeat_after: 86400, repeat_mode: 0})).toEqual({repeat_after: 86400, repeat_mode: 0})
+	})
+
 	it('leaves boards without the completed task untouched and unfetched', async () => {
 		const {projectKeys} = await import('./projects')
 		const client = new QueryClient()
