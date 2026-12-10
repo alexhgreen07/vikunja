@@ -14,8 +14,8 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// Package recurrence validates and normalizes RFC 5545 RRULE recurrence
-// strings for tasks.
+// Package recurrence validates, normalizes and expands RFC 5545 RRULE
+// recurrence strings for tasks.
 //
 // All contact with the RRULE parsing library lives in this package so the
 // backend can be swapped without touching any call sites. The canonical
@@ -84,35 +84,44 @@ func (err ErrInvalidRRule) Error() string {
 // An empty string is not a valid rule; callers treat it as "no rule" before
 // reaching Validate.
 func Validate(rule string) (string, error) {
+	_, normalized, err := validateAndParse(rule)
+	return normalized, err
+}
+
+// validateAndParse runs every Validate check and returns the parsed rule
+// together with its canonical normalized form. Validate and NextAfter share
+// it so the grammar authority stays single (design 4.3): every string the
+// engine expands has passed exactly these checks.
+func validateAndParse(rule string) (*rr.RRule, string, error) {
 	if utf8.RuneCountInString(rule) > MaxRuleLength {
-		return "", ErrInvalidRRule{Rule: rule, Reason: fmt.Sprintf("a rule may be at most %d characters long", MaxRuleLength)}
+		return nil, "", ErrInvalidRRule{Rule: rule, Reason: fmt.Sprintf("a rule may be at most %d characters long", MaxRuleLength)}
 	}
 
 	if strings.ContainsRune(rule, '\n') || strings.ContainsRune(rule, '\r') {
-		return "", ErrInvalidRRule{Rule: rule, Reason: "a rule must be a single line without a DTSTART; the task's due date anchors the recurrence"}
+		return nil, "", ErrInvalidRRule{Rule: rule, Reason: "a rule must be a single line without a DTSTART; the task's due date anchors the recurrence"}
 	}
 
 	parsed, err := rr.StrToRRule(rule)
 	if err != nil {
-		return "", ErrInvalidRRule{Rule: rule, Reason: err.Error()}
+		return nil, "", ErrInvalidRRule{Rule: rule, Reason: err.Error()}
 	}
 
 	options := parsed.OrigOptions
 
 	if !options.Dtstart.IsZero() {
-		return "", ErrInvalidRRule{Rule: rule, Reason: "a rule must not carry a DTSTART; the task's due date anchors the recurrence"}
+		return nil, "", ErrInvalidRRule{Rule: rule, Reason: "a rule must not carry a DTSTART; the task's due date anchors the recurrence"}
 	}
 
 	// Sub-daily frequencies are out of scope for task recurrence: the legacy
 	// repeat_after interval already covers hour-based repetition, and
 	// sub-daily BY-value semantics are the least stable part of the grammar.
 	if options.Freq >= rr.HOURLY {
-		return "", ErrInvalidRRule{Rule: rule, Reason: "sub-daily rules (FREQ=HOURLY, FREQ=MINUTELY, FREQ=SECONDLY) are not supported; use the legacy repeat_after interval for hour-based repetition"}
+		return nil, "", ErrInvalidRRule{Rule: rule, Reason: "sub-daily rules (FREQ=HOURLY, FREQ=MINUTELY, FREQ=SECONDLY) are not supported; use the legacy repeat_after interval for hour-based repetition"}
 	}
 
 	for _, weekday := range options.Byweekday {
 		if n := weekday.N(); n > MaxBydayOrdinal || n < -MaxBydayOrdinal {
-			return "", ErrInvalidRRule{
+			return nil, "", ErrInvalidRRule{
 				Rule:   rule,
 				Reason: fmt.Sprintf("BYDAY ordinals must be between -%d and %d, got %d", MaxBydayOrdinal, MaxBydayOrdinal, n),
 			}
@@ -121,7 +130,7 @@ func Validate(rule string) (string, error) {
 
 	for _, offset := range options.Byeaster {
 		if offset > MaxByeasterOffset || offset < -MaxByeasterOffset {
-			return "", ErrInvalidRRule{
+			return nil, "", ErrInvalidRRule{
 				Rule:   rule,
 				Reason: fmt.Sprintf("BYEASTER offsets must be between -%d and %d, got %d", MaxByeasterOffset, MaxByeasterOffset, offset),
 			}
@@ -130,5 +139,5 @@ func Validate(rule string) (string, error) {
 
 	// Canonical form: fixed part order, signed BYDAY ordinals, date-only
 	// UNTIL normalized to UTC midnight, no "RRULE:" prefix, no DTSTART.
-	return parsed.String(), nil
+	return parsed, parsed.String(), nil
 }
