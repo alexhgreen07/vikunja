@@ -19,15 +19,11 @@ package recurrence
 import (
 	"testing"
 	"time"
-
-	rr "github.com/kentonium3/rrule-go"
 )
 
 // TestLegacyIntervalToRRule pins the legacy repeat_after -> RRULE mapping
-// (R1 §1 rows 1-5, totality proof). The table absorbs the former
-// pkg/caldav getRruleFromInterval unit test; every mapped rule must also
-// parse and be a canonical fixed point, which is what makes the backfill
-// string == CalDAV export string == migrate-on-edit string (R3 §2).
+// (R1 §1 rows 1-5, totality proof); every mapped rule must also parse and
+// be a canonical fixed point (backfill == export == migrate-on-edit, R3 §2).
 func TestLegacyIntervalToRRule(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -78,9 +74,8 @@ func TestLegacyIntervalToRRule(t *testing.T) {
 
 // TestLegacyIntervalToRRuleLatticeSeconds is the compressed totality spot
 // check (R1 Part A: 27 boundary values + 20000 random samples, 0
-// mismatches): the rule's lattice step in seconds must equal the input
-// repeat_after exactly, so the migrated engine reproduces legacy
-// completion arithmetic bit-for-bit.
+// mismatches): the rule's lattice step must equal the input repeat_after
+// exactly (bit-for-bit legacy completion arithmetic).
 func TestLegacyIntervalToRRuleLatticeSeconds(t *testing.T) {
 	boundaries := []int64{
 		1, 2, 30, 45, 59, 60, 61, 90, 3600, 3601, 3661, 5400, 7200, 21600,
@@ -96,26 +91,13 @@ func TestLegacyIntervalToRRuleLatticeSeconds(t *testing.T) {
 		if err != nil {
 			t.Fatalf("boundary %d: rule %q does not parse: %v", seconds, rule, err)
 		}
-		options := parsed.OrigOptions
-		d, ok := intervalOnlySubDailyDuration(options)
+		// intervalOnlyLatticeStep is total over every fixed FREQ the
+		// mapping produces (SECONDLY..WEEKLY); only calendar-stepped
+		// MONTHLY/YEARLY return false, and the mapping never writes them
+		// (max is DAILY;3650).
+		d, ok := intervalOnlyLatticeStep(parsed.OrigOptions)
 		if !ok {
-			// INTERVAL-only rules of any FREQ are lattice-computable;
-			// >= DAILY rules use the same interval x unit math.
-			interval := options.Interval
-			if interval < 1 {
-				interval = 1
-			}
-			switch options.Freq {
-			case rr.YEARLY, rr.MONTHLY:
-				// Not producible by the mapping (max is DAILY;3650).
-				t.Fatalf("boundary %d unexpectedly mapped to %v", seconds, options.Freq)
-			case rr.WEEKLY:
-				d = time.Duration(interval) * 7 * 24 * time.Hour
-			case rr.DAILY:
-				d = time.Duration(interval) * 24 * time.Hour
-			case rr.HOURLY, rr.MINUTELY, rr.SECONDLY:
-				// Already computed above by intervalOnlyLatticeStep.
-			}
+			t.Fatalf("boundary %d unexpectedly mapped to a calendar-step rule", seconds)
 		}
 		if int64(d/time.Second) != seconds {
 			t.Errorf("boundary %d: rule %q lattice step %ds != %ds", seconds, rule, int64(d/time.Second), seconds)

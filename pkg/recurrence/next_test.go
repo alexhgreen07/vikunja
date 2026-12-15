@@ -18,6 +18,7 @@ package recurrence
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 
@@ -27,8 +28,7 @@ import (
 	rr "github.com/kentonium3/rrule-go"
 )
 
-// ts parses an RFC 3339 UTC timestamp for the tables below; a malformed
-// literal is a test bug and fails loudly at table construction.
+// ts parses an RFC 3339 UTC timestamp for the tables below; a malformed literal panics.
 func ts(s string) time.Time {
 	t, err := time.Parse(time.RFC3339, s)
 	if err != nil {
@@ -38,9 +38,8 @@ func ts(s string) time.Time {
 }
 
 // nextAfterCase is one row of the NextAfter table. An empty want means the
-// zero time is expected together with exhausted=true (the rule ran out).
-// Chained rows (same rule, now set to the previous occurrence) pin the
-// strictly-after contract at every boundary.
+// zero time is expected with exhausted=true; chained rows (now set to the
+// previous occurrence) pin the strictly-after contract at every boundary.
 type nextAfterCase struct {
 	name   string
 	rule   string
@@ -50,17 +49,12 @@ type nextAfterCase struct {
 }
 
 // nextAfterCases is the P1 design 4.2 corpus (probe-verified identical on
-// both candidate libraries, devbox 2026-12-10) plus the design's catch-up,
-// early-completion, delta and truncation rows. Every #1369 wishlist item is
-// covered: quarterly (MONTHLY;INTERVAL=3), semi-annual (MONTHLY;INTERVAL=6),
-// annual (YEARLY), every-X-months (MONTHLY;INTERVAL=2) and fixed
-// day-of-month (BYMONTHDAY=1/15/31/-1).
-//
-// Month-end semantics note (design 4.2): the rule path SKIPS short months
-// per RFC 5545 (a 31st due date lands on March 31 after January 31, and
-// plain MONTHLY from the 31st behaves the same). The legacy repeat_mode=1
-// path CLAMPS instead (pkg/models addOneMonthToDate, pinned by its own
-// tests); both behaviors are intentional in their own path.
+// both candidate libraries, devbox 2026-12-10) plus catch-up,
+// early-completion, delta and truncation rows; every #1369 wishlist item is
+// covered (quarterly, semi-annual, annual, every-X-months, fixed
+// day-of-month). Month-end note (design 4.2): the rule path SKIPS short
+// months per RFC 5545; legacy repeat_mode=1 CLAMPS (addOneMonthToDate) -
+// both intentional in their own path.
 var nextAfterCases = []nextAfterCase{
 	// Quarterly from 2027-01-15 (wishlist item 1).
 	{"quarterly/1", "FREQ=MONTHLY;INTERVAL=3", "2027-01-15T09:00:00Z", "2027-01-15T09:00:00Z", "2027-04-15T09:00:00Z"},
@@ -81,8 +75,7 @@ var nextAfterCases = []nextAfterCase{
 	{"every-2-months/2", "FREQ=MONTHLY;INTERVAL=2", "2027-01-15T09:00:00Z", "2027-03-15T09:00:00Z", "2027-05-15T09:00:00Z"},
 	{"every-2-months/3", "FREQ=MONTHLY;INTERVAL=2", "2027-01-15T09:00:00Z", "2027-05-15T09:00:00Z", "2027-07-15T09:00:00Z"},
 	{"every-2-months/4", "FREQ=MONTHLY;INTERVAL=2", "2027-01-15T09:00:00Z", "2027-07-15T09:00:00Z", "2027-09-15T09:00:00Z"},
-	// Fixed day 1st, anchor mid-month so the anchor is not an occurrence
-	// (wishlist item 5, DTSTART anchoring).
+	// Fixed day 1st, anchor mid-month so the anchor is not an occurrence.
 	{"fixed-day-1st/1", "FREQ=MONTHLY;BYMONTHDAY=1", "2027-01-15T09:00:00Z", "2027-01-15T09:00:00Z", "2027-02-01T09:00:00Z"},
 	{"fixed-day-1st/2", "FREQ=MONTHLY;BYMONTHDAY=1", "2027-01-15T09:00:00Z", "2027-02-01T09:00:00Z", "2027-03-01T09:00:00Z"},
 	{"fixed-day-1st/3", "FREQ=MONTHLY;BYMONTHDAY=1", "2027-01-15T09:00:00Z", "2027-03-01T09:00:00Z", "2027-04-01T09:00:00Z"},
@@ -91,8 +84,7 @@ var nextAfterCases = []nextAfterCase{
 	{"fixed-day-15th-late-anchor/1", "FREQ=MONTHLY;BYMONTHDAY=15", "2027-01-20T09:00:00Z", "2027-01-20T09:00:00Z", "2027-02-15T09:00:00Z"},
 	{"fixed-day-15th-late-anchor/2", "FREQ=MONTHLY;BYMONTHDAY=15", "2027-01-20T09:00:00Z", "2027-02-15T09:00:00Z", "2027-03-15T09:00:00Z"},
 	{"fixed-day-15th-late-anchor/3", "FREQ=MONTHLY;BYMONTHDAY=15", "2027-01-20T09:00:00Z", "2027-03-15T09:00:00Z", "2027-04-15T09:00:00Z"},
-	// Month-end 31st: short months are SKIPPED, not clamped (RFC 5545;
-	// design 4.2 semantics note - the legacy monthly mode clamps instead).
+	// Month-end 31st: short months are SKIPPED, not clamped (RFC 5545).
 	{"month-end-31st/1", "FREQ=MONTHLY;BYMONTHDAY=31", "2027-01-31T09:00:00Z", "2027-01-31T09:00:00Z", "2027-03-31T09:00:00Z"},
 	{"month-end-31st/2", "FREQ=MONTHLY;BYMONTHDAY=31", "2027-01-31T09:00:00Z", "2027-03-31T09:00:00Z", "2027-05-31T09:00:00Z"},
 	{"month-end-31st/3", "FREQ=MONTHLY;BYMONTHDAY=31", "2027-01-31T09:00:00Z", "2027-05-31T09:00:00Z", "2027-07-31T09:00:00Z"},
@@ -165,21 +157,17 @@ var nextAfterCases = []nextAfterCase{
 	{"bymonthday-30-31/1", "FREQ=MONTHLY;BYMONTHDAY=30,31", "2027-01-01T09:00:00Z", "2027-01-01T09:00:00Z", "2027-01-30T09:00:00Z"},
 	{"bymonthday-30-31/2", "FREQ=MONTHLY;BYMONTHDAY=30,31", "2027-01-01T09:00:00Z", "2027-01-30T09:00:00Z", "2027-01-31T09:00:00Z"},
 	{"bymonthday-30-31/3", "FREQ=MONTHLY;BYMONTHDAY=30,31", "2027-01-01T09:00:00Z", "2027-01-31T09:00:00Z", "2027-03-30T09:00:00Z"},
-	// MONTHLY INTERVAL=2 from Jan 31: interval steps from the anchor month,
-	// September and November 2027 have no 31st and drop out.
+	// MONTHLY INTERVAL=2 from Jan 31: Sep/Nov 2027 have no 31st and drop out.
 	{"every-2-months-from-jan-31/1", "FREQ=MONTHLY;INTERVAL=2", "2027-01-31T09:00:00Z", "2027-01-31T09:00:00Z", "2027-03-31T09:00:00Z"},
 	{"every-2-months-from-jan-31/2", "FREQ=MONTHLY;INTERVAL=2", "2027-01-31T09:00:00Z", "2027-03-31T09:00:00Z", "2027-05-31T09:00:00Z"},
 	{"every-2-months-from-jan-31/3", "FREQ=MONTHLY;INTERVAL=2", "2027-01-31T09:00:00Z", "2027-05-31T09:00:00Z", "2027-07-31T09:00:00Z"},
 	{"every-2-months-from-jan-31/4", "FREQ=MONTHLY;INTERVAL=2", "2027-01-31T09:00:00Z", "2027-07-31T09:00:00Z", "2028-01-31T09:00:00Z"},
-	// Catch-up (design P3.2): anchor three intervals in the past, the task
-	// re-opens at the first future occurrence, not at every missed one.
+	// Catch-up (design P3.2): anchor past, re-open at the first future occurrence.
 	{"catch-up-three-intervals-past", "FREQ=MONTHLY", "2026-09-15T09:00:00Z", "2026-12-10T12:00:00Z", "2026-12-15T09:00:00Z"},
-	// Early completion: now before the anchor still advances at least one
-	// full occurrence past it (legacy addRepeatIntervalToTime contract).
+	// Early completion: now before the anchor still advances one full occurrence.
 	{"early-completion-advances-one-occurrence", "FREQ=MONTHLY;INTERVAL=3", "2027-01-15T09:00:00Z", "2027-01-10T09:00:00Z", "2027-04-15T09:00:00Z"},
-	// Delta case for P4 reminders: the anchor's clock (hour, minute, second)
-	// is preserved, so the completion path's newDue.Sub(oldDue) delta-shift
-	// keeps every reminder at its exact offset from the new due date.
+	// Delta case for P4 reminders: the anchor's clock is preserved, so the
+	// completion path's delta-shift keeps every reminder at its exact offset.
 	{"delta-clock-preserved", "FREQ=MONTHLY;INTERVAL=3", "2027-01-15T09:30:45Z", "2027-01-15T09:30:45Z", "2027-04-15T09:30:45Z"},
 	// Sub-second anchors truncate to second precision (DTStart contract).
 	{"sub-second-anchor-truncated", "FREQ=MONTHLY", "2027-01-15T09:30:45.123456789Z", "2027-01-15T09:30:45.123456789Z", "2027-02-15T09:30:45Z"},
@@ -188,8 +176,7 @@ var nextAfterCases = []nextAfterCase{
 }
 
 // nextAfterExhaustionCases pins the "the rule ran out" contract (design
-// 4.1): COUNT/UNTIL bounds, the date-only UNTIL normalization (design 6.4)
-// and the rules that can never produce an occurrence.
+// 4.1): COUNT/UNTIL bounds, date-only UNTIL normalization (6.4), never-matching rules.
 var nextAfterExhaustionCases = []nextAfterCase{
 	// DAILY COUNT=3 from 2027-01-01: two occurrences, then exhausted.
 	{"daily-count-3/1", "FREQ=DAILY;COUNT=3", "2027-01-01T09:00:00Z", "2027-01-01T09:00:00Z", "2027-01-02T09:00:00Z"},
@@ -279,20 +266,16 @@ func TestNextAfter_CrashClasses(t *testing.T) {
 	t.Run("sub-daily-crash-class-fork-behavior", func(t *testing.T) {
 		// teambition#72 class 2 (unreachable BYSECOND with an odd-second
 		// DTSTART returned a pre-anchor time). The sub-daily validator lift
-		// (R2) makes this rule reachable; the pinned fork fixes class 2,
-		// and the engine walk (skip at-or-before anchor) neutralizes any
-		// residual quirk (R2 Part C: zero panics/hangs/pre-anchor leaks
-		// across all 16 BY+sub-daily combinations). Odd anchor 09:01:01
-		// with MINUTELY;INTERVAL=2;BYSECOND=30: the minute lattice is
-		// 01,03,05,... and the first occurrence after the anchor is
-		// 09:01:30 - no pre-anchor result, no panic, no hang.
+		// (R2) makes this rule reachable; the pinned fork fixes class 2, and
+		// the engine walk (skip at-or-before anchor) neutralizes any residual
+		// quirk (R2 Part C: zero panics/hangs/pre-anchor leaks across all 16
+		// BY+sub-daily combinations). Odd anchor 09:01:01: first hit 09:01:30.
 		next, exhausted, err := NextAfter("FREQ=MINUTELY;INTERVAL=2;BYSECOND=30", ts("2027-01-01T09:01:01Z"), ts("2027-01-01T09:01:01Z"))
 		require.NoError(t, err)
 		assert.False(t, exhausted)
 		assert.True(t, next.Equal(ts("2027-01-01T09:01:30Z")), "want 09:01:30Z, got %v", next)
-		// Even anchor: the anchor occurrence itself is at-or-before the
-		// anchor, so the walk advances to the next lattice point (R2's
-		// documented 09:30:30 -> 09:32:30 behavior).
+		// Even anchor: the anchor occurrence is at-or-before the anchor, so
+		// the walk advances to the next lattice point (09:30:30 -> 09:32:30).
 		next, exhausted, err = NextAfter("FREQ=MINUTELY;INTERVAL=2;BYSECOND=30", ts("2027-01-01T09:30:30Z"), ts("2027-01-01T09:30:30Z"))
 		require.NoError(t, err)
 		assert.False(t, exhausted)
@@ -322,7 +305,7 @@ func TestNextAfter_InvalidRulePropagates(t *testing.T) {
 		{"bymonthday-with-weekly", "FREQ=WEEKLY;BYMONTHDAY=15"},
 		{"dtstart-line", "DTSTART:20270101T000000Z\nRRULE:FREQ=DAILY"},
 		{"byday-ordinal-out-of-range", "FREQ=MONTHLY;BYDAY=-6MO"},
-		{"over-length-cap", oversizedRule()},
+		{"over-length-cap", strings.Repeat("FREQ=DAILY;", MaxRuleLength+1)},
 	}
 	for _, tt := range invalid {
 		t.Run(tt.name, func(t *testing.T) {
@@ -333,16 +316,6 @@ func TestNextAfter_InvalidRulePropagates(t *testing.T) {
 			assert.False(t, exhausted)
 		})
 	}
-}
-
-// oversizedRule builds a rule over the length cap without a huge inline
-// literal.
-func oversizedRule() string {
-	var b []byte
-	for len(b) <= MaxRuleLength {
-		b = append(b, "FREQ=DAILY;"...)
-	}
-	return string(b)
 }
 
 func TestNextAfter_RoundTripFixedPoint(t *testing.T) {

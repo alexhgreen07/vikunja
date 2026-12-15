@@ -25,8 +25,7 @@ import (
 )
 
 // happyCorpus is the P1 design 4.2 corpus (probe-verified identical on both
-// candidate libraries) plus normalization-specific cases. want is the exact
-// canonical string Validate must return.
+// candidate libraries) plus normalization-specific cases; want is the exact canonical string Validate must return.
 var happyCorpus = []struct{ in, want string }{
 	{"FREQ=MONTHLY;INTERVAL=3", "FREQ=MONTHLY;INTERVAL=3"},
 	{"FREQ=MONTHLY;INTERVAL=6", "FREQ=MONTHLY;INTERVAL=6"},
@@ -63,10 +62,7 @@ var happyCorpus = []struct{ in, want string }{
 	{"FREQ=YEARLY;BYEASTER=366", "FREQ=YEARLY;BYEASTER=366"},
 	{"FREQ=YEARLY;BYEASTER=-366", "FREQ=YEARLY;BYEASTER=-366"},
 	// Sub-daily frequencies (R2 decision 1: all seven RFC frequencies
-	// allowed; SECONDLY is what makes every legacy repeat_after value
-	// expressible). Canonical forms are identity fixed points (probe
-	// 2026-12-14, r51probe); TestValidate_NormalizationIsStable below
-	// re-verifies that for every row.
+	// allowed; SECONDLY makes every legacy repeat_after value expressible).
 	{"FREQ=HOURLY", "FREQ=HOURLY"},
 	{"FREQ=HOURLY;INTERVAL=1", "FREQ=HOURLY;INTERVAL=1"},
 	{"FREQ=MINUTELY;INTERVAL=5", "FREQ=MINUTELY;INTERVAL=5"},
@@ -76,8 +72,7 @@ var happyCorpus = []struct{ in, want string }{
 	{"FREQ=SECONDLY;INTERVAL=90;COUNT=5", "FREQ=SECONDLY;INTERVAL=90;COUNT=5"},
 	{"FREQ=SECONDLY;INTERVAL=90;UNTIL=20270102T000000Z", "FREQ=SECONDLY;INTERVAL=90;UNTIL=20270102T000000Z"},
 	{"FREQ=SECONDLY;INTERVAL=90;UNTIL=20270102", "FREQ=SECONDLY;INTERVAL=90;UNTIL=20270102T000000Z"},
-	// BY parts with sub-daily: RFC-faithful minimal relaxation (R2
-	// decision 3); the 3.3.10 combination rules stay parser-enforced.
+	// BY parts with sub-daily: RFC-faithful minimal relaxation (R2 decision 3).
 	{"FREQ=HOURLY;BYMINUTE=0,30", "FREQ=HOURLY;BYMINUTE=0,30"},
 	{"FREQ=MINUTELY;BYHOUR=9,17", "FREQ=MINUTELY;BYHOUR=9,17"},
 	{"FREQ=SECONDLY;BYSECOND=0", "FREQ=SECONDLY;BYSECOND=0"},
@@ -92,16 +87,17 @@ func TestValidate_HappyCorpus(t *testing.T) {
 			got, err := Validate(tt.in)
 			require.NoError(t, err)
 			assert.Equal(t, tt.want, got)
+			// Fixed point (design 6.3, ex TestValidate_NormalizationIsStable):
+			// re-validating the canonical form changes nothing.
+			twice, err := Validate(got)
+			require.NoError(t, err)
+			assert.Equal(t, got, twice)
 		})
 	}
 }
 
 func TestValidate_Rejects(t *testing.T) {
-	rejects := []struct {
-		name   string
-		rule   string
-		reason string
-	}{
+	rejects := []struct{ name, rule, reason string }{
 		{"empty", "", "wrong format"},
 		{"whitespace", "   ", "wrong format"},
 		{"missing freq", "INTERVAL=2", "FREQ is required"},
@@ -115,14 +111,11 @@ func TestValidate_Rejects(t *testing.T) {
 		{"zero ordinal", "FREQ=MONTHLY;BYDAY=0MO", "BYDAY=0MO"},
 		{"negative count", "FREQ=DAILY;COUNT=-1", "COUNT"},
 		{"zero interval", "FREQ=DAILY;INTERVAL=0", "INTERVAL"},
-		// RFC 5545 3.3.10 combination rejects (R2 sketch item 2). These
-		// fire inside the strict parser (the fork's checkConformance runs
-		// in rr.StrToRRule, the exact path Validate uses - verified
-		// empirically 2026-12-14, r51probe), so they are pinned here as
-		// validator-level regressions rather than duplicated as dead
-		// validator code. Two close pre-existing gaps (numbered BYDAY and
-		// BYMONTHDAY with WEEKLY) that the sub-daily lift also makes
-		// reachable for sub-daily FREQ.
+		// RFC 5545 3.3.10 combination rejects (R2 sketch item 2): fired
+		// inside the strict parser (checkConformance in rr.StrToRRule,
+		// the exact path Validate uses - verified 2026-12-14 r51probe),
+		// pinned here as validator-level regressions rather than duplicated
+		// validator code.
 		{"numbered byday with hourly", "FREQ=HOURLY;BYDAY=2MO", "numbered weekday"},
 		{"numbered byday with weekly", "FREQ=WEEKLY;BYDAY=2MO", "numbered weekday"},
 		{"numbered byday with daily", "FREQ=DAILY;BYDAY=-1SU", "numbered weekday"},
@@ -157,36 +150,10 @@ func TestValidate_Rejects(t *testing.T) {
 	}
 }
 
-func TestValidate_LengthCapBeforeParse(t *testing.T) {
-	// Garbage over the cap must be rejected by the length check, proving the
-	// cap bounds parser work regardless of syntax.
-	got, err := Validate(strings.Repeat("FREQ=DAILY;", MaxRuleLength))
-	require.Error(t, err)
-	assert.Empty(t, got)
-	var invalid ErrInvalidRRule
-	require.ErrorAs(t, err, &invalid)
-	assert.Contains(t, invalid.Reason, "at most 1024 characters")
-}
-
-func TestValidate_NormalizationIsStable(t *testing.T) {
-	// Validate(Validate(x)) == Validate(x): the stored canonical form is a
-	// fixed point (export/import round-trips, design 6.3).
-	for _, tt := range happyCorpus {
-		t.Run(tt.in, func(t *testing.T) {
-			once, err := Validate(tt.in)
-			require.NoError(t, err)
-			twice, err := Validate(once)
-			require.NoError(t, err)
-			assert.Equal(t, once, twice)
-		})
-	}
-}
-
 func TestValidate_CrashClassesDoNotPanic(t *testing.T) {
-	// teambition/rrule-go#72 crash classes: validation parses only (no
-	// occurrence expansion), so none of these may panic or hang. The
-	// out-of-range ordinals are rejected by the pre-check; the rest must
-	// validate cleanly because expansion safety is the engine's job (P3).
+	// Validation parses only (no occurrence expansion); the assertion is
+	// the call itself - a panic or hang fails the run. Expansion safety is
+	// pinned by TestNextAfter_CrashClasses (next_test.go).
 	for _, rule := range []string{
 		"FREQ=MONTHLY;BYDAY=-6MO",
 		"FREQ=MONTHLY;BYDAY=5MO",
@@ -195,7 +162,6 @@ func TestValidate_CrashClassesDoNotPanic(t *testing.T) {
 		"FREQ=MINUTELY;INTERVAL=2;BYSECOND=30",
 	} {
 		t.Run(rule, func(_ *testing.T) {
-			// The assertion is the call itself: a panic or hang fails the run.
 			_, _ = Validate(rule)
 		})
 	}

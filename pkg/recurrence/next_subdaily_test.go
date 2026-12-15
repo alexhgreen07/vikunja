@@ -17,24 +17,16 @@
 package recurrence
 
 // R2 sub-daily corpus (design items 3-8, R1 D8). Three oracles pin the
-// engine from every side:
-//
-//   - legacyAddRepeatInterval replicates pkg/models addRepeatIntervalToTime
-//     (the frozen-branch legacy computation the migration must preserve).
-//     R2 Part A proved walk == legacy on 980 cases across both Toronto DST
-//     transitions; engine == oracle here proves the fast path equals the
-//     legacy computation, which is the migration's non-corruption guarantee.
-//   - walkReplica re-runs the NextAfter iterator walk WITHOUT the
-//     closed-form fast path. engine == walkReplica proves the fast path
-//     never misfires (e.g. on BY/COUNT/UNTIL-carrying sub-daily rules that
-//     must keep the walk) and agrees with the walk everywhere the walk
-//     completes.
-//   - The golden tables pin exact instants from the R2 probe log (DST
-//     edges, lattice preservation, exhaustion, chained completions).
+// engine from every side: legacyAddRepeatInterval replicates pkg/models
+// addRepeatIntervalToTime (R2 Part A: walk == legacy on 980 cases across
+// both Toronto DST transitions - the migration's non-corruption guarantee);
+// walkReplica re-runs the iterator walk WITHOUT the fast path (proves the
+// fast path never misfires on BY/COUNT/UNTIL-carrying rules); the golden
+// tables pin exact instants from the R2 probe log (DST edges, lattice
+// preservation, exhaustion, chained completions).
 
 import (
 	"math"
-	"strings"
 	"testing"
 	"time"
 
@@ -66,10 +58,8 @@ func legacyAddRepeatInterval(now, t time.Time, duration time.Duration) time.Time
 	return t.Add(time.Duration(intervals) * duration)
 }
 
-// walkReplica re-runs the NextAfter iterator walk exactly as the engine
-// does, minus the closed-form fast path (same package: shared
-// validateAndParse, library iterator, cap and fallback). Used to prove the
-// fast path agrees with the walk bit-for-bit wherever the walk completes.
+// walkReplica re-runs the NextAfter iterator walk as the engine does, minus
+// the fast path (shared validateAndParse, library iterator, cap/fallback).
 func walkReplica(t *testing.T, rule string, anchor, now time.Time) (time.Time, bool) {
 	t.Helper()
 	parsed, _, err := validateAndParse(rule)
@@ -96,10 +86,9 @@ func walkReplica(t *testing.T, rule string, anchor, now time.Time) (time.Time, b
 	}
 }
 
-// subDailyIntervalOnlyRules are the plain INTERVAL-only shapes (fast-path
-// eligible): every legacy repeat_after mapping plus boundaries. Each row is
-// checked against BOTH oracles: engine == walkReplica and engine == the
-// legacy lattice computation.
+// subDailyIntervalOnlyRules are the plain INTERVAL-only shapes
+// (fast-path eligible): every legacy repeat_after mapping plus boundaries;
+// each checked against BOTH oracles (walkReplica + legacy lattice).
 var subDailyIntervalOnlyRules = []string{
 	"FREQ=SECONDLY;INTERVAL=1",
 	"FREQ=SECONDLY;INTERVAL=45",
@@ -117,8 +106,7 @@ var subDailyIntervalOnlyRules = []string{
 	"FREQ=WEEKLY;INTERVAL=1",
 }
 
-// subDailyWalkRules carry BY/COUNT/UNTIL parts, so the fast path must NOT
-// fire and the engine must equal the walk exactly.
+// subDailyWalkRules carry BY/COUNT/UNTIL parts: the fast path must NOT fire.
 var subDailyWalkRules = []string{
 	"FREQ=MINUTELY;INTERVAL=2;BYSECOND=30",
 	"FREQ=HOURLY;BYMINUTE=0,30",
@@ -130,10 +118,9 @@ var subDailyWalkRules = []string{
 	"FREQ=MINUTELY;INTERVAL=5;COUNT=3",
 }
 
-// parityAnchors and parityNowOffsets build the compressed R2 Part A grid:
-// odd minute/second anchors, a leap-day anchor, both Toronto transition
-// days, a month-end anchor, and now-offsets spanning before-anchor /
-// on-lattice / between-lattice / after-anchor.
+// parityAnchors + parityNowOffsets: the compressed R2 Part A grid (odd
+// clock anchors, leap day, both Toronto transitions, month-end; offsets
+// spanning before/on/between/after-anchor).
 var parityAnchors = []time.Time{
 	ts("2027-01-15T09:30:45Z"), // odd minute/second (R2 shape)
 	ts("2024-02-29T23:45:10Z"), // leap day
@@ -158,39 +145,23 @@ var parityNowOffsets = []time.Duration{
 	26 * time.Hour, // crosses a transition for the DST anchors
 }
 
-// walkCompletes reports whether the iterator walk for rule from anchor to
-// now stays under maxNextIterations; rows that would trip the cap live in
-// TestNextAfter_SubDailyCapBehavior instead (the fast path changes the
-// answer there, by design: exact instead of fallback).
+// walkCompletes reports whether the iterator walk stays under
+// maxNextIterations; cap-era rows live in TestNextAfter_SubDailyCapBehavior.
 func walkCompletes(t *testing.T, rule string, anchor, now time.Time) bool {
 	t.Helper()
 	parsed, _, err := validateAndParse(rule)
 	require.NoError(t, err)
 	options := parsed.OrigOptions
 
-	// BY/COUNT/UNTIL-carrying rules: estimate from the FREQ unit (a
-	// conservative lower bound on the step size); the cap rows in this
-	// suite are all INTERVAL-only, so this only guards the grid.
+	// BY/COUNT/UNTIL-carrying rules: estimate from the FREQ unit - a
+	// conservative lower bound on the step (sub-daily rules under-count
+	// their real filtered steps; calendar frequencies land in the 24h
+	// bucket, also conservative). This only guards the grid.
 	d, ok := intervalOnlyLatticeStep(options)
 	if !ok {
-		interval := options.Interval
-		if interval < 1 {
-			interval = 1
-		}
-		switch options.Freq {
-		case rr.SECONDLY:
-			d = time.Duration(interval) * time.Second
-		case rr.MINUTELY:
-			d = time.Duration(interval) * time.Minute
-		case rr.HOURLY:
-			d = time.Duration(interval) * time.Hour
-		case rr.WEEKLY:
-			d = time.Duration(interval) * 7 * 24 * time.Hour
-		case rr.DAILY, rr.MONTHLY, rr.YEARLY:
-			// Calendar-stepped frequencies land in the 24h bucket: their
-			// real steps are >= 24h, so the estimate over-counts steps
-			// and stays conservative.
-			d = time.Duration(interval) * 24 * time.Hour
+		d = subDailyIntervalDuration(options)
+		if d == time.Duration(math.MaxInt64) {
+			d = 24 * time.Hour
 		}
 	}
 	if !now.After(anchor) {
@@ -202,9 +173,8 @@ func walkCompletes(t *testing.T, rule string, anchor, now time.Time) bool {
 }
 
 // TestNextAfter_SubDailyFastPathEqualsWalk pins that NextAfter (with its
-// closed-form fast path) agrees with the pure iterator walk on the whole
-// grid: fast-path-eligible rules where the walk completes, and BY/COUNT/
-// UNTIL-carrying rules everywhere (the fast path must never misfire there).
+// fast path) agrees with the pure iterator walk on the whole grid: eligible
+// rules where the walk completes, BY/COUNT/UNTIL rules everywhere.
 func TestNextAfter_SubDailyFastPathEqualsWalk(t *testing.T) {
 	for _, rule := range append(append([]string{}, subDailyIntervalOnlyRules...), subDailyWalkRules...) {
 		for _, anchor := range parityAnchors {
@@ -233,17 +203,15 @@ func TestNextAfter_SubDailyFastPathEqualsWalk(t *testing.T) {
 
 // TestNextAfter_SubDailyEqualsLegacy checks the migration guarantee: for
 // every INTERVAL-only shape (exactly what the backfill writes), the engine
-// returns the legacy addRepeatIntervalToTime answer - the lattice the
-// pre-migration engine would have produced.
+// returns the legacy addRepeatIntervalToTime answer.
 func TestNextAfter_SubDailyEqualsLegacy(t *testing.T) {
 	for _, rule := range subDailyIntervalOnlyRules {
 		parsed, _, err := validateAndParse(rule)
 		require.NoError(t, err)
-		options := parsed.OrigOptions
-		d, ok := intervalOnlyLatticeStep(options)
+		d, ok := intervalOnlyLatticeStep(parsed.OrigOptions)
 		require.True(t, ok, "rule %q must be a plain lattice", rule)
-		if strings.Contains(rule, "SECONDLY") || strings.Contains(rule, "MINUTELY") || strings.Contains(rule, "HOURLY") {
-			_, fastOK := intervalOnlySubDailyDuration(options)
+		if parsed.OrigOptions.Freq >= rr.HOURLY {
+			_, fastOK := intervalOnlySubDailyDuration(parsed.OrigOptions)
 			require.True(t, fastOK, "sub-daily rule %q must be fast-path eligible", rule)
 		}
 
@@ -265,9 +233,8 @@ func TestNextAfter_SubDailyEqualsLegacy(t *testing.T) {
 }
 
 // TestNextAfter_SubDailyGoldenRows pins the exact instants from the R2
-// probe log: lattice boundaries, minute/second preservation, DST edges
-// across both Toronto 2026 transitions, exhaustion, and the chained-
-// completion contract.
+// probe log: lattice boundaries, minute/second preservation, both Toronto
+// 2026 DST edges, exhaustion, chained completions.
 func TestNextAfter_SubDailyGoldenRows(t *testing.T) {
 	cases := []nextAfterCase{
 		// Boundary lattice walk, SECONDLY;90 (R2 item 3): before anchor,
@@ -325,9 +292,8 @@ func TestNextAfter_SubDailyGoldenRows(t *testing.T) {
 
 	runNextAfterCases(t, cases)
 
-	// Engine == legacy at the golden rows too (the probe's parity claim,
-	// compressed): INTERVAL-only rows compare against the legacy lattice;
-	// COUNT/UNTIL rows keep the walk and are pinned by the grid tests.
+	// Engine == legacy at the golden rows too (probe parity claim,
+	// compressed): lattice rows compare against the legacy computation.
 	for _, tt := range cases {
 		if tt.want == "" {
 			continue
@@ -337,12 +303,13 @@ func TestNextAfter_SubDailyGoldenRows(t *testing.T) {
 			require.NoError(t, err)
 			d, ok := intervalOnlySubDailyDuration(parsed.OrigOptions)
 			if !ok {
-				t.Skipf("rule %q is not a plain lattice; walk parity is pinned by the grid tests", tt.rule)
+				t.Skipf("rule %q keeps the walk; parity pinned by the grid tests", tt.rule)
 			}
-			next, exhausted, err := NextAfter(tt.rule, ts(tt.anchor), ts(tt.now))
+			anchor, now := ts(tt.anchor), ts(tt.now)
+			next, exhausted, err := NextAfter(tt.rule, anchor, now)
 			require.NoError(t, err)
 			require.False(t, exhausted)
-			want := legacyAddRepeatInterval(ts(tt.now), ts(tt.anchor).Truncate(time.Second), d)
+			want := legacyAddRepeatInterval(now, anchor.Truncate(time.Second), d)
 			assert.True(t, next.Equal(want), "engine %v != legacy %v", next, want)
 		})
 	}
@@ -434,9 +401,8 @@ func TestNextAfter_SubDailyCapBehavior(t *testing.T) {
 }
 
 // TestNextAfter_SubDailyPropertyGrid is the compressed property test (R2
-// item 11): deterministic pseudo-random (anchor, interval, now) triples
-// for INTERVAL-only shapes, asserting engine == legacy oracle. Seeded LCG,
-// identical across runs.
+// item 11): seeded-LCG pseudo-random (anchor, interval, now) triples for
+// INTERVAL-only shapes, asserting engine == legacy oracle.
 func TestNextAfter_SubDailyPropertyGrid(t *testing.T) {
 	shapes := []struct {
 		rule string
@@ -460,8 +426,7 @@ func TestNextAfter_SubDailyPropertyGrid(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		shape := shapes[int((lcg()&0x7fffffff)%int64(len(shapes)))]
 		anchor := time.Unix(base+(lcg()&0x7fffffff)%int64(700*24*3600), 0).UTC()
-		// now anywhere from 72h before to 168h after the anchor: lattice
-		// steps stay far under the cap for every shape.
+		// now 72h before to 168h after the anchor: lattice steps stay under the cap.
 		offsetSeconds := int64((lcg()&0x7fffffff)%int64(240*3600)) - 72*3600
 		now := anchor.Add(time.Duration(offsetSeconds) * time.Second)
 
