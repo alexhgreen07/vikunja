@@ -14,28 +14,15 @@ function nextMondayUTC0900(): Date {
 	return out
 }
 
+// The recurrence editor is RRULE-first (R4/R5.2): the preset select drives
+// task.repeat_rule, the legacy repeat_after/repeat_mode edit controls are gone,
+// and the anchor select only offers Default vs From completion date. Legacy
+// tasks are converted display-only on load - nothing reaches the server until
+// a recurrence control is touched (the server-side backfill migration covers
+// tasks the editor never touches).
 test.describe('Task recurrence', () => {
 	test.beforeEach(async () => {
 		await ProjectFactory.create(1, {id: 1})
-	})
-
-	test('sets repeat-every-day via preset button', async ({authenticatedPage: page, apiContext, userToken}) => {
-		const [task] = await TaskFactory.create(1, {
-			id: 1,
-			project_id: 1,
-			due_date: new Date(Date.now() + 86_400_000).toISOString(),
-		}, false)
-		await page.goto(`/tasks/${task.id}`)
-
-		await page.locator('.task-view .property-repeat .property-value-button').click()
-
-		const save = page.waitForResponse(r =>
-			new URL(r.url()).pathname.endsWith(`/tasks/${task.id}`) && r.request().method() === 'PATCH',
-		)
-		await page.getByRole('button', {name: 'Every Day'}).click()
-		expect((await save).ok()).toBeTruthy()
-		const response = await apiContext.get(`/api/v2/tasks/${task.id}`, {headers: {Authorization: `Bearer ${userToken}`}})
-		expect((await response.json()).repeat_after).toBe(86400)
 	})
 
 	test('completing a recurring task reopens with advanced due date', async ({
@@ -72,21 +59,6 @@ test.describe('Task recurrence', () => {
 		expect(newDue - originalDue.getTime()).toBeCloseTo(86_400_000, -4)
 	})
 
-	test('monthly repeat mode hides the amount field', async ({authenticatedPage: page}) => {
-		const [task] = await TaskFactory.create(1, {id: 1, project_id: 1}, false)
-		await page.goto(`/tasks/${task.id}`)
-
-		await page.locator('.task-view .property-repeat .property-value-button').click()
-
-		await expect(page.locator('#repeatMode')).toBeVisible()
-		// Amount input is visible in the default repeat mode
-		await expect(page.locator('input[placeholder*="amount" i]')).toHaveCount(1)
-
-		await page.locator('#repeatMode').selectOption({label: 'Monthly'})
-
-		await expect(page.locator('input[placeholder*="amount" i]')).toHaveCount(0)
-	})
-
 	test('an RRULE task completes and re-opens at the next occurrence', async ({authenticatedPage: page, apiContext, userToken}) => {
 		// Anchor: the next Monday 09:00 UTC at least 25h out. A future anchor
 		// means each completion advances exactly one occurrence (the
@@ -120,6 +92,30 @@ test.describe('Task recurrence', () => {
 		expect(new Date(refreshed.due_date).getTime()).toBe(anchor.getTime() + 7 * 86_400_000)
 	})
 
+	test('sets a daily rule via the preset select', async ({authenticatedPage: page, apiContext, userToken}) => {
+		const [task] = await TaskFactory.create(1, {
+			id: 1,
+			project_id: 1,
+			due_date: new Date(Date.now() + 86_400_000).toISOString(),
+		}, false)
+		await page.goto(`/tasks/${task.id}`)
+
+		await page.locator('.task-view .property-repeat .property-value-button').click()
+
+		const save = page.waitForResponse(r =>
+			new URL(r.url()).pathname.endsWith(`/tasks/${task.id}`) && r.request().method() === 'PATCH',
+		)
+		await page.locator('#repeatRulePreset').selectOption('daily')
+		expect((await save).ok()).toBeTruthy()
+
+		// The rule supersedes the legacy interval (mutual exclusion, R4 §1):
+		// repeat_rule carries the recurrence, repeat_after stays zeroed.
+		const response = await apiContext.get(`/api/v2/tasks/${task.id}`, {headers: {Authorization: `Bearer ${userToken}`}})
+		const refreshed = await response.json()
+		expect(refreshed.repeat_rule).toBe('FREQ=DAILY')
+		expect(refreshed.repeat_after).toBe(0)
+	})
+
 	test('the repeat editor matches a stored rule to its preset and replaces it on change', async ({authenticatedPage: page, apiContext, userToken}) => {
 		const [task] = await TaskFactory.create(1, {
 			id: 1,
@@ -129,7 +125,7 @@ test.describe('Task recurrence', () => {
 		}, false)
 		await page.goto(`/tasks/${task.id}`)
 
-		// The summary humanizes the stored rule (P5) ...
+		// The summary humanizes the stored rule ...
 		await expect(page.locator('.task-view .property-repeat .property-value-button')).toContainText('Every 3 months')
 
 		// ... and the editor matches the named quarterly preset.
@@ -137,7 +133,7 @@ test.describe('Task recurrence', () => {
 		await expect(page.locator('#repeatRulePreset')).toHaveValue('quarterly')
 
 		// Switching to the daily preset replaces the rule and clears the
-		// legacy interval (mutual exclusion, design 7.2).
+		// legacy interval (mutual exclusion, R4 §1).
 		const save = page.waitForResponse(r =>
 			new URL(r.url()).pathname.endsWith(`/tasks/${task.id}`) && r.request().method() === 'PATCH',
 		)
@@ -150,30 +146,145 @@ test.describe('Task recurrence', () => {
 		expect(refreshed.repeat_after).toBe(0)
 	})
 
-	test('the advanced RRULE input rejects a bad shape without touching the stored rule', async ({authenticatedPage: page, apiContext, userToken}) => {
+	test('the hourly preset exposes its interval sub-control and writes the interval rule', async ({authenticatedPage: page, apiContext, userToken}) => {
 		const [task] = await TaskFactory.create(1, {
 			id: 1,
 			project_id: 1,
 			due_date: new Date(Date.now() + 86_400_000).toISOString(),
-			repeat_rule: 'FREQ=WEEKLY;BYDAY=MO',
 		}, false)
 		await page.goto(`/tasks/${task.id}`)
 		await page.locator('.task-view .property-repeat .property-value-button').click()
 
-		// A weekday-list rule is outside the preset grammar: it surfaces in the
-		// advanced input, pre-filled.
-		await expect(page.locator('#repeatRulePreset')).toHaveValue('advanced')
-		const input = page.locator('.repeat-after-input input[placeholder^="FREQ="]')
-		await expect(input).toHaveValue('FREQ=WEEKLY;BYDAY=MO')
+		// Selecting the hourly preset writes the interval-1 rule immediately.
+		const firstSave = page.waitForResponse(r =>
+			new URL(r.url()).pathname.endsWith(`/tasks/${task.id}`) && r.request().method() === 'PATCH',
+		)
+		await page.locator('#repeatRulePreset').selectOption('hourly')
+		expect((await firstSave).ok()).toBeTruthy()
 
-		// The light client shape check rejects the hourly frequency with an
-		// inline error; nothing is sent to the server.
-		await input.fill('FREQ=HOURLY')
+		// The contextual sub-control (R4 §2) is part of the RRULE grammar:
+		// only the selected preset's row is visible, never a legacy "each" box.
+		const intervalInput = page.locator('.repeat-after-input input[type="number"]')
+		await expect(intervalInput).toBeVisible()
+		await intervalInput.fill('3')
+
+		const secondSave = page.waitForResponse(r =>
+			new URL(r.url()).pathname.endsWith(`/tasks/${task.id}`) && r.request().method() === 'PATCH',
+		)
+		await intervalInput.blur()
+		expect((await secondSave).ok()).toBeTruthy()
+
+		const resp = await apiContext.get(`tasks/${task.id}`, {headers: {Authorization: `Bearer ${userToken}`}})
+		const refreshed = await resp.json()
+		expect(refreshed.repeat_rule).toBe('FREQ=HOURLY;INTERVAL=3')
+		expect(refreshed.repeat_after).toBe(0)
+	})
+
+	test('the advanced RRULE input accepts sub-daily rules and rejects bad shapes', async ({authenticatedPage: page, apiContext, userToken}) => {
+		const [task] = await TaskFactory.create(1, {
+			id: 1,
+			project_id: 1,
+			due_date: new Date(Date.now() + 86_400_000).toISOString(),
+		}, false)
+		await page.goto(`/tasks/${task.id}`)
+		await page.locator('.task-view .property-repeat .property-value-button').click()
+		await page.locator('#repeatRulePreset').selectOption('advanced')
+
+		const input = page.locator('.repeat-after-input input[placeholder^="FREQ="]')
+		await expect(input).toBeVisible()
+
+		// Sub-daily frequencies pass the light client shape check since the R2
+		// validator lift (SECONDLY lives here: no dropdown preset).
+		const save = page.waitForResponse(r =>
+			new URL(r.url()).pathname.endsWith(`/tasks/${task.id}`) && r.request().method() === 'PATCH',
+		)
+		await input.fill('FREQ=HOURLY;INTERVAL=2')
+		await input.blur()
+		expect((await save).ok()).toBeTruthy()
+		await expect(page.locator('.repeat-after-input .help.is-danger')).toHaveCount(0)
+
+		const stored = await apiContext.get(`tasks/${task.id}`, {headers: {Authorization: `Bearer ${userToken}`}})
+		expect((await stored.json()).repeat_rule).toBe('FREQ=HOURLY;INTERVAL=2')
+
+		// A shape outside the grammar surfaces the inline error; nothing is
+		// sent to the server and the stored rule survives.
+		await input.fill('FREQ=BIWEEKLY')
 		await input.blur()
 		await expect(page.locator('.repeat-after-input .help.is-danger')).toBeVisible()
 		await expect(page.locator('.repeat-after-input .help.is-danger')).toContainText('valid rule')
 
+		const after = await apiContext.get(`tasks/${task.id}`, {headers: {Authorization: `Bearer ${userToken}`}})
+		expect((await after.json()).repeat_rule).toBe('FREQ=HOURLY;INTERVAL=2')
+	})
+
+	test('sub-daily rules humanize in the task summary', async ({authenticatedPage: page}) => {
+		const [hourly] = await TaskFactory.create(1, {
+			id: 1,
+			project_id: 1,
+			due_date: new Date(Date.now() + 86_400_000).toISOString(),
+			repeat_rule: 'FREQ=HOURLY;INTERVAL=2',
+		}, false)
+		await page.goto(`/tasks/${hourly.id}`)
+		await expect(page.locator('.task-view .property-repeat .property-value-button')).toContainText('Every 2 hours')
+
+		const [minutely] = await TaskFactory.create(1, {
+			id: 2,
+			project_id: 1,
+			due_date: new Date(Date.now() + 86_400_000).toISOString(),
+			repeat_rule: 'FREQ=MINUTELY;INTERVAL=30',
+		}, false)
+		await page.goto(`/tasks/${minutely.id}`)
+		await expect(page.locator('.task-view .property-repeat .property-value-button')).toContainText('Every 30 minutes')
+	})
+
+	test('a legacy task displays its humanized interval and the editor converts display-only', async ({authenticatedPage: page, apiContext, userToken}) => {
+		// A pre-migration task: legacy fields only, no rule yet.
+		const [task] = await TaskFactory.create(1, {
+			id: 1,
+			project_id: 1,
+			due_date: new Date(Date.now() + 86_400_000).toISOString(),
+			repeat_after: 86400,
+		}, false)
+		await page.goto(`/tasks/${task.id}`)
+
+		// The summary phrases the legacy interval like any recurrence ...
+		await expect(page.locator('.task-view .property-repeat .property-value-button')).toContainText('Every day')
+
+		// ... and opening the editor converts it display-only to the matching
+		// rule preset (migrate-on-edit, R4 §4).
+		await page.locator('.task-view .property-repeat .property-value-button').click()
+		await expect(page.locator('#repeatRulePreset')).toHaveValue('daily')
+
+		// Merely inspecting the editor never writes to the server: the
+		// conversion is display-only until a recurrence control is touched.
 		const resp = await apiContext.get(`tasks/${task.id}`, {headers: {Authorization: `Bearer ${userToken}`}})
-		expect((await resp.json()).repeat_rule).toBe('FREQ=WEEKLY;BYDAY=MO')
+		const refreshed = await resp.json()
+		expect(refreshed.repeat_rule).toBe('')
+		expect(refreshed.repeat_after).toBe(86400)
+	})
+
+	test('the anchor select offers Default and From completion date only', async ({authenticatedPage: page, apiContext, userToken}) => {
+		const [task] = await TaskFactory.create(1, {
+			id: 1,
+			project_id: 1,
+			due_date: new Date(Date.now() + 86_400_000).toISOString(),
+		}, false)
+		await page.goto(`/tasks/${task.id}`)
+		await page.locator('.task-view .property-repeat .property-value-button').click()
+
+		// Monthly is gone (R4 control 7): a monthly RRULE supersedes it and
+		// the server treats mode 1 like mode 0 once a rule is set (R5.1 Fix A).
+		const anchor = page.locator('#repeatMode')
+		await expect(anchor.locator('option')).toHaveCount(2)
+		await expect(anchor.locator('option')).toHaveText(['Default', 'From completion date'])
+
+		const save = page.waitForResponse(r =>
+			new URL(r.url()).pathname.endsWith(`/tasks/${task.id}`) && r.request().method() === 'PATCH',
+		)
+		await anchor.selectOption({label: 'From completion date'})
+		expect((await save).ok()).toBeTruthy()
+
+		const resp = await apiContext.get(`tasks/${task.id}`, {headers: {Authorization: `Bearer ${userToken}`}})
+		expect((await resp.json()).repeat_mode).toBe(2)
 	})
 })
