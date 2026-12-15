@@ -62,6 +62,28 @@ var happyCorpus = []struct{ in, want string }{
 	{"FREQ=MONTHLY;BYDAY=-5SU,+5MO", "FREQ=MONTHLY;BYDAY=-5SU,+5MO"},
 	{"FREQ=YEARLY;BYEASTER=366", "FREQ=YEARLY;BYEASTER=366"},
 	{"FREQ=YEARLY;BYEASTER=-366", "FREQ=YEARLY;BYEASTER=-366"},
+	// Sub-daily frequencies (R2 decision 1: all seven RFC frequencies
+	// allowed; SECONDLY is what makes every legacy repeat_after value
+	// expressible). Canonical forms are identity fixed points (probe
+	// 2026-12-14, r51probe); TestValidate_NormalizationIsStable below
+	// re-verifies that for every row.
+	{"FREQ=HOURLY", "FREQ=HOURLY"},
+	{"FREQ=HOURLY;INTERVAL=1", "FREQ=HOURLY;INTERVAL=1"},
+	{"FREQ=MINUTELY;INTERVAL=5", "FREQ=MINUTELY;INTERVAL=5"},
+	{"FREQ=SECONDLY;INTERVAL=90", "FREQ=SECONDLY;INTERVAL=90"},
+	// The legacy 10-year cap shape (R1 mapping table row 5).
+	{"FREQ=SECONDLY;INTERVAL=315360000", "FREQ=SECONDLY;INTERVAL=315360000"},
+	{"FREQ=SECONDLY;INTERVAL=90;COUNT=5", "FREQ=SECONDLY;INTERVAL=90;COUNT=5"},
+	{"FREQ=SECONDLY;INTERVAL=90;UNTIL=20270102T000000Z", "FREQ=SECONDLY;INTERVAL=90;UNTIL=20270102T000000Z"},
+	{"FREQ=SECONDLY;INTERVAL=90;UNTIL=20270102", "FREQ=SECONDLY;INTERVAL=90;UNTIL=20270102T000000Z"},
+	// BY parts with sub-daily: RFC-faithful minimal relaxation (R2
+	// decision 3); the 3.3.10 combination rules stay parser-enforced.
+	{"FREQ=HOURLY;BYMINUTE=0,30", "FREQ=HOURLY;BYMINUTE=0,30"},
+	{"FREQ=MINUTELY;BYHOUR=9,17", "FREQ=MINUTELY;BYHOUR=9,17"},
+	{"FREQ=SECONDLY;BYSECOND=0", "FREQ=SECONDLY;BYSECOND=0"},
+	{"FREQ=HOURLY;BYDAY=MO,WE,FR", "FREQ=HOURLY;BYDAY=MO,WE,FR"},
+	// teambition#72 class-2 shape, stable on the pinned fork (R2 Part C).
+	{"FREQ=MINUTELY;INTERVAL=2;BYSECOND=30", "FREQ=MINUTELY;INTERVAL=2;BYSECOND=30"},
 }
 
 func TestValidate_HappyCorpus(t *testing.T) {
@@ -93,9 +115,24 @@ func TestValidate_Rejects(t *testing.T) {
 		{"zero ordinal", "FREQ=MONTHLY;BYDAY=0MO", "BYDAY=0MO"},
 		{"negative count", "FREQ=DAILY;COUNT=-1", "COUNT"},
 		{"zero interval", "FREQ=DAILY;INTERVAL=0", "INTERVAL"},
-		{"hourly", "FREQ=HOURLY", "sub-daily"},
-		{"minutely", "FREQ=MINUTELY;INTERVAL=2", "sub-daily"},
-		{"secondly", "FREQ=SECONDLY", "sub-daily"},
+		// RFC 5545 3.3.10 combination rejects (R2 sketch item 2). These
+		// fire inside the strict parser (the fork's checkConformance runs
+		// in rr.StrToRRule, the exact path Validate uses - verified
+		// empirically 2026-12-14, r51probe), so they are pinned here as
+		// validator-level regressions rather than duplicated as dead
+		// validator code. Two close pre-existing gaps (numbered BYDAY and
+		// BYMONTHDAY with WEEKLY) that the sub-daily lift also makes
+		// reachable for sub-daily FREQ.
+		{"numbered byday with hourly", "FREQ=HOURLY;BYDAY=2MO", "numbered weekday"},
+		{"numbered byday with weekly", "FREQ=WEEKLY;BYDAY=2MO", "numbered weekday"},
+		{"numbered byday with daily", "FREQ=DAILY;BYDAY=-1SU", "numbered weekday"},
+		{"bymonthday with weekly", "FREQ=WEEKLY;BYMONTHDAY=15", "BYMONTHDAY"},
+		{"byyearday with daily", "FREQ=DAILY;BYYEARDAY=100", "BYYEARDAY"},
+		{"byyearday with weekly", "FREQ=WEEKLY;BYYEARDAY=100", "BYYEARDAY"},
+		{"byweekno with monthly", "FREQ=MONTHLY;BYWEEKNO=20", "BYWEEKNO"},
+		{"byweekno with daily", "FREQ=DAILY;BYWEEKNO=20", "BYWEEKNO"},
+		{"bysetpos without companion part", "FREQ=SECONDLY;BYSETPOS=1", "BYSETPOS"},
+		{"bysetpos without companion part daily", "FREQ=DAILY;BYSETPOS=-1", "BYSETPOS"},
 		{"byday ordinal beyond 5 negative", "FREQ=MONTHLY;BYDAY=-6MO", "BYDAY ordinals"},
 		{"byday ordinal beyond 5 positive", "FREQ=MONTHLY;BYDAY=6MO", "BYDAY ordinals"},
 		{"byday ordinal 53", "FREQ=MONTHLY;BYDAY=53MO", "BYDAY ordinals"},

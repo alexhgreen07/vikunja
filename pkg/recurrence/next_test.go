@@ -276,15 +276,27 @@ func TestNextAfter_CrashClasses(t *testing.T) {
 		assert.True(t, next.IsZero())
 		assert.True(t, exhausted)
 	})
-	t.Run("sub-daily-crash-class-never-reaches-expansion", func(t *testing.T) {
+	t.Run("sub-daily-crash-class-fork-behavior", func(t *testing.T) {
 		// teambition#72 class 2 (unreachable BYSECOND with an odd-second
-		// DTSTART returned a pre-anchor time); Validate rejects sub-daily
-		// rules, so the engine never expands them.
+		// DTSTART returned a pre-anchor time). The sub-daily validator lift
+		// (R2) makes this rule reachable; the pinned fork fixes class 2,
+		// and the engine walk (skip at-or-before anchor) neutralizes any
+		// residual quirk (R2 Part C: zero panics/hangs/pre-anchor leaks
+		// across all 16 BY+sub-daily combinations). Odd anchor 09:01:01
+		// with MINUTELY;INTERVAL=2;BYSECOND=30: the minute lattice is
+		// 01,03,05,... and the first occurrence after the anchor is
+		// 09:01:30 - no pre-anchor result, no panic, no hang.
 		next, exhausted, err := NextAfter("FREQ=MINUTELY;INTERVAL=2;BYSECOND=30", ts("2027-01-01T09:01:01Z"), ts("2027-01-01T09:01:01Z"))
-		require.Error(t, err)
-		assert.True(t, IsErrInvalidRRule(err), "error must be ErrInvalidRRule, got %T", err)
-		assert.True(t, next.IsZero())
+		require.NoError(t, err)
 		assert.False(t, exhausted)
+		assert.True(t, next.Equal(ts("2027-01-01T09:01:30Z")), "want 09:01:30Z, got %v", next)
+		// Even anchor: the anchor occurrence itself is at-or-before the
+		// anchor, so the walk advances to the next lattice point (R2's
+		// documented 09:30:30 -> 09:32:30 behavior).
+		next, exhausted, err = NextAfter("FREQ=MINUTELY;INTERVAL=2;BYSECOND=30", ts("2027-01-01T09:30:30Z"), ts("2027-01-01T09:30:30Z"))
+		require.NoError(t, err)
+		assert.False(t, exhausted)
+		assert.True(t, next.Equal(ts("2027-01-01T09:32:30Z")), "want 09:32:30Z, got %v", next)
 	})
 	t.Run("zero-anchor-reanchors-to-now-without-panicking", func(t *testing.T) {
 		// A zero anchor is a caller bug (P4 maps a missing due date to
@@ -307,7 +319,7 @@ func TestNextAfter_InvalidRulePropagates(t *testing.T) {
 		{"unknown-freq", "FREQ=BIWEEKLY"},
 		{"missing-freq", "INTERVAL=2"},
 		{"bymonthday-out-of-range", "FREQ=MONTHLY;BYMONTHDAY=45"},
-		{"sub-daily", "FREQ=HOURLY"},
+		{"bymonthday-with-weekly", "FREQ=WEEKLY;BYMONTHDAY=15"},
 		{"dtstart-line", "DTSTART:20270101T000000Z\nRRULE:FREQ=DAILY"},
 		{"byday-ordinal-out-of-range", "FREQ=MONTHLY;BYDAY=-6MO"},
 		{"over-length-cap", oversizedRule()},
@@ -389,6 +401,14 @@ func TestFirstIntervalAfter(t *testing.T) {
 	assert.True(t, firstIntervalAfter(now, options(rr.MONTHLY, 1)).Equal(now.AddDate(0, 1, 0)))
 	assert.True(t, firstIntervalAfter(now, options(rr.MONTHLY, 6)).Equal(now.AddDate(0, 6, 0)))
 	assert.True(t, firstIntervalAfter(now, options(rr.YEARLY, 1)).Equal(now.AddDate(1, 0, 0)))
+	// Sub-daily fallback steps by the true interval (R2 item 3 / R1 D8:
+	// the frozen day-step was demonstrably wrong when reachable - a 1s
+	// rule jumping +1 day on cap trip).
+	assert.True(t, firstIntervalAfter(now, options(rr.HOURLY, 0)).Equal(now.Add(time.Hour)), "missing INTERVAL defaults to 1")
+	assert.True(t, firstIntervalAfter(now, options(rr.HOURLY, 2)).Equal(now.Add(2*time.Hour)))
+	assert.True(t, firstIntervalAfter(now, options(rr.MINUTELY, 90)).Equal(now.Add(90*time.Minute)))
+	assert.True(t, firstIntervalAfter(now, options(rr.SECONDLY, 1)).Equal(now.Add(time.Second)))
+	assert.True(t, firstIntervalAfter(now, options(rr.SECONDLY, 45)).Equal(now.Add(45*time.Second)))
 	// Month-end fallback clamps like the legacy addOneMonthToDate: Jan 31 +
 	// 1 month -> Feb 28 (2026) / Feb 29 (2028), never Mar 3.
 	assert.True(t, firstIntervalAfter(ts("2026-01-31T09:00:00Z"), options(rr.MONTHLY, 1)).Equal(ts("2026-02-28T09:00:00Z")))
@@ -398,6 +418,8 @@ func TestFirstIntervalAfter(t *testing.T) {
 	// Clock and location survive the fallback.
 	clockPreserved := time.Date(2026, 12, 10, 23, 59, 58, 0, time.UTC)
 	assert.True(t, firstIntervalAfter(clockPreserved, options(rr.DAILY, 1)).Equal(clockPreserved.AddDate(0, 0, 1)))
+	assert.True(t, firstIntervalAfter(clockPreserved, options(rr.MINUTELY, 30)).Equal(clockPreserved.Add(30*time.Minute)))
+	assert.True(t, firstIntervalAfter(clockPreserved, options(rr.SECONDLY, 90)).Equal(clockPreserved.Add(90*time.Second)))
 }
 
 func BenchmarkNextAfter_QuarterlyTenYearAnchor(b *testing.B) {

@@ -68,19 +68,17 @@ func validateRepeatAfter(repeatAfter int64) error {
 }
 
 // validateRepeatRule enforces the rules on the repeat_rule field: an empty
-// rule means legacy behavior, the monthly repeat mode conflicts with a rule
-// (a monthly RRULE fully supersedes it), and the rule itself is validated and
-// normalized in place by the recurrence package.
+// rule means legacy behavior; a non-empty rule is validated and normalized
+// in place by the recurrence package. When a rule is set it supersedes the
+// legacy repeat_after/repeat_mode fields everywhere - recurrence engine,
+// CalDAV export, API - including repeat_mode 1, which the automatic
+// migration dual-writes (R3 Fix A): the legacy fields stay untouched as the
+// fallback should the rule ever be cleared, so accepting the combination is
+// what keeps migrated monthly tasks editable (the update flow validates the
+// merged state, which carries both fields from storage).
 func validateRepeatRule(t *Task) error {
 	if t.RepeatRule == "" {
 		return nil
-	}
-
-	if t.RepeatMode == TaskRepeatModeMonth {
-		return ErrInvalidTaskRepeatRule{
-			Rule:   t.RepeatRule,
-			Reason: "repeat_mode 1 (monthly) cannot be combined with repeat_rule; a monthly RRULE fully supersedes the legacy monthly mode, so clear one of them",
-		}
 	}
 
 	normalized, err := recurrence.Validate(t.RepeatRule)
@@ -2219,8 +2217,11 @@ func setTaskDatesFromCurrentDateRepeat(oldTask, newTask *Task) {
 // Reminders and start/end dates delta-shift by newDue.Sub(oldDue), keeping
 // their relative offsets (the "keep the difference" philosophy of
 // setTaskDatesFromCurrentDateRepeat): reminders keep their offset from the
-// due date, start/end keep their span. A rule task without a due date has no
-// delta reference and re-opens with its dates untouched.
+// due date, start/end keep their span. A rule task without a due date has
+// no delta reference for the due date itself, but its travelling dates
+// still advance on completion (R3 Fix B): mode 0 shifts them by
+// next-now (exact legacy parity for the normal cycle), mode 2 re-anchors
+// start absolutely to next (R1 D7 refinement, exact legacy parity).
 //
 // An invalid rule cannot be stored through the API (write-time validation
 // rejects it); if one is found in storage anyway (direct database edit), it
@@ -2244,11 +2245,45 @@ func setTaskDatesRuleRepeat(oldTask, newTask *Task) {
 	}
 
 	if oldTask.DueDate.IsZero() {
-		// No due date means no delta reference: re-open with the dates as
-		// they are (design 4.1). Reminders carry over unshifted, mirroring
-		// the legacy helpers' copy contract (the Update flow backfills them
-		// from storage anyway; this keeps synthetic callers honest).
+		// No due date means no delta reference for the due date itself,
+		// but the legacy completion paths still advance the travelling
+		// dates (R3 Fix B): the recurring-executor cycle clock IS
+		// start_date, so a due-date-less rule task must advance it on
+		// completion the way legacy setTaskDatesDefault does.
+		//
+		// mode 0 (and the exotic mode-1 no-due shape): shift start/end/
+		// reminders by delta = next-now. Exact legacy parity for the
+		// normal cycle (completion within one interval of the dates); a
+		// date left unattended for multiple intervals advances one
+		// interval per completion instead of the legacy multi-interval
+		// catch-up (registered divergence, R1 D7 - the card stays
+		// past-dated and the tooling parks it for review).
+		//
+		// mode 2 (FromCurrentDate): legacy re-anchors start absolutely
+		// to now+interval, so the exact-parity form is start := next
+		// (R1 D7 refinement); end keeps its offset from start.
 		newTask.Reminders = oldTask.Reminders
+		delta := next.Sub(now)
+		if oldTask.RepeatMode == TaskRepeatModeFromCurrentDate {
+			if !oldTask.StartDate.IsZero() {
+				newTask.StartDate = next
+				if !oldTask.EndDate.IsZero() {
+					newTask.EndDate = shiftTime(oldTask.EndDate, oldTask.StartDate, next)
+				}
+			} else if !oldTask.EndDate.IsZero() {
+				newTask.EndDate = next
+			}
+		} else {
+			if !oldTask.StartDate.IsZero() {
+				newTask.StartDate = oldTask.StartDate.Add(delta)
+			}
+			if !oldTask.EndDate.IsZero() {
+				newTask.EndDate = oldTask.EndDate.Add(delta)
+			}
+		}
+		for _, r := range newTask.Reminders {
+			r.Reminder = r.Reminder.Add(delta)
+		}
 		newTask.Done = false
 		return
 	}

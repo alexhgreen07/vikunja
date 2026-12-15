@@ -73,13 +73,23 @@ func (err ErrInvalidRRule) Error() string {
 // Vikunja-level restrictions for task recurrence, and returns the canonical
 // normalized form to store.
 //
+// All seven RFC 5545 frequencies are allowed (DAILY, WEEKLY, MONTHLY,
+// YEARLY plus HOURLY, MINUTELY, SECONDLY): the sub-daily frequencies are
+// what every legacy repeat_after interval maps to (LegacyIntervalToRRule),
+// so any repeating task is expressible as a rule (R2 decision 1).
+//
 // Restrictions beyond the grammar:
 //   - the rule must not carry a DTSTART (the task's due date anchors the
 //     recurrence) and must be a single line;
-//   - FREQ is limited to DAILY, WEEKLY, MONTHLY and YEARLY; sub-daily rules
-//     are covered by the legacy repeat_after interval fields;
 //   - BYDAY ordinals and BYEASTER offsets are range-checked so the value
 //     stays safe under any RRULE backend.
+//
+// The RFC 5545 section 3.3.10 combination rules (a numbered BYDAY needs
+// FREQ=MONTHLY or YEARLY, BYWEEKNO only with YEARLY, BYYEARDAY not with
+// DAILY/WEEKLY/MONTHLY, BYMONTHDAY not with WEEKLY, BYSETPOS needs a
+// companion BY part) are enforced by the strict parser inside Validate -
+// the grammar authority stays single (design 4.3) - and are pinned as
+// regressions by recurrence_test.go rather than duplicated here.
 //
 // An empty string is not a valid rule; callers treat it as "no rule" before
 // reaching Validate.
@@ -110,13 +120,6 @@ func validateAndParse(rule string) (*rr.RRule, string, error) {
 
 	if !options.Dtstart.IsZero() {
 		return nil, "", ErrInvalidRRule{Rule: rule, Reason: "a rule must not carry a DTSTART; the task's due date anchors the recurrence"}
-	}
-
-	// Sub-daily frequencies are out of scope for task recurrence: the legacy
-	// repeat_after interval already covers hour-based repetition, and
-	// sub-daily BY-value semantics are the least stable part of the grammar.
-	if options.Freq >= rr.HOURLY {
-		return nil, "", ErrInvalidRRule{Rule: rule, Reason: "sub-daily rules (FREQ=HOURLY, FREQ=MINUTELY, FREQ=SECONDLY) are not supported; use the legacy repeat_after interval for hour-based repetition"}
 	}
 
 	for _, weekday := range options.Byweekday {

@@ -17,6 +17,7 @@
 package recurrence
 
 import (
+	"math"
 	"time"
 
 	"code.vikunja.io/api/pkg/log"
@@ -27,8 +28,12 @@ import (
 // maxNextIterations caps the occurrence walk in NextAfter (design 4.1 DoS
 // guard, precedent GHSA-r4fg-73rc-hhh7). With FREQ >= DAILY every step
 // advances at least one day, so the cap only trips for anchors more than
-// ~274 years in the past; on cap hit NextAfter falls back to one rule
-// interval past now instead of walking forever.
+// ~274 years in the past. Sub-daily frequencies step finer (a SECONDLY;1
+// walk covers ~27.8h, MINUTELY;1 ~69.4d, HOURLY;1 ~11.4y of anchor age),
+// but the closed-form fast path in NextAfter makes the cap unreachable for
+// INTERVAL-only sub-daily rules - every shape the legacy migration writes.
+// On cap hit NextAfter falls back to one rule interval past now instead of
+// walking forever.
 const maxNextIterations = 100000
 
 // NextAfter computes the next occurrence of rule strictly after now,
@@ -50,6 +55,11 @@ const maxNextIterations = 100000
 //   - When COUNT/UNTIL is exhausted (or the rule can never match), the zero
 //     time is returned with exhausted=true: the rule ran out, the task is
 //     finally done and must not re-open.
+//   - Plain INTERVAL-only sub-daily rules (FREQ=HOURLY/MINUTELY/SECONDLY
+//     with no BY, COUNT or UNTIL part) short-circuit to the closed-form
+//     absolute-elapsed computation the legacy engine performs (O(1), exact
+//     legacy parity, iteration cap unreachable); every other rule takes the
+//     walk below.
 //   - If the walk hits maxNextIterations without passing now, the result is
 //     now advanced by the rule's first full interval (design 4.1 fallback)
 //     and the condition is logged.
@@ -73,6 +83,22 @@ func NextAfter(rule string, anchor, now time.Time) (next time.Time, exhausted bo
 	}
 
 	anchorUTC := anchor.UTC()
+
+	// Closed-form fast path (R2 design item 4, R1 D8): a plain
+	// INTERVAL-only sub-daily rule is pure absolute-elapsed arithmetic -
+	// the same computation the legacy addRepeatIntervalToTime performs -
+	// so the answer is O(1) and the iteration cap is unreachable for every
+	// shape the legacy migration writes. R2 Part A proved the walk and the
+	// legacy computation agree on 980 cases across both Toronto DST
+	// transitions; next_subdaily_test.go pins fast-path == walk == legacy
+	// on the compressed grid. Rules carrying BY/COUNT/UNTIL parts, and all
+	// FREQ >= DAILY rules, keep the walk below.
+	if d, ok := intervalOnlySubDailyDuration(parsed.OrigOptions); ok {
+		// The library truncates DTSTART to whole seconds; mirror that so
+		// the fast path and the walk agree bit-for-bit.
+		return legacyIntervalNext(now, anchorUTC.Truncate(time.Second), d), false, nil
+	}
+
 	parsed.DTStart(anchorUTC)
 
 	iterator := parsed.Iterator()
@@ -130,13 +156,169 @@ func firstIntervalAfter(now time.Time, options rr.ROption) time.Time {
 	case rr.DAILY:
 		return now.AddDate(0, 0, interval)
 	case rr.HOURLY, rr.MINUTELY, rr.SECONDLY:
-		// Unreachable: Validate rejects sub-daily rules (design 3.4.3).
-		// The day step keeps the fallback total should the allowed set
-		// ever grow.
-		return now.AddDate(0, 0, interval)
+		// Per-unit stepping (R2 item 3 / R1 D8 - mandatory fix): the
+		// fallback advances now by the rule's actual sub-daily interval,
+		// absolute-elapsed per the DST contract. The frozen day-step here
+		// was demonstrably wrong when reachable (a 1s rule jumping +1 day
+		// on cap trip). The closed-form fast path in NextAfter makes this
+		// unreachable for INTERVAL-only sub-daily rules, but BY-carrying
+		// sub-daily rules can still trip the cap and must step by their
+		// true interval.
+		return now.Add(subDailyIntervalDuration(options))
 	default:
 		return now.AddDate(0, 0, interval)
 	}
+}
+
+// legacyIntervalNext computes the first occurrence of an absolute-elapsed
+// lattice (anchor + k*interval, k >= 1) strictly after now - the exact
+// computation the legacy addRepeatIntervalToTime performs (pkg/models),
+// which is why migrated shapes keep bit-identical completion arithmetic
+// (R1 P1/P4, R2 Part A). The DST contract is absolute-elapsed (R2
+// decision 2): with a UTC anchor the lattice is pure UTC-civil arithmetic,
+// so DST transitions in any display timezone cannot distort it - the
+// repeated wall hour yields two occurrences one absolute interval apart,
+// a skipped wall hour simply does not appear.
+func legacyIntervalNext(now, anchor time.Time, interval time.Duration) time.Time {
+	// Always advance at least one interval, even when the anchor is at or
+	// after now (early completion), mirroring the legacy contract.
+	if !anchor.Before(now) {
+		return anchor.Add(interval)
+	}
+
+	// time.Time.Sub saturates at math.MaxInt64 nanoseconds (~292 years);
+	// for pathologically old anchors fall back to one interval past now,
+	// exactly like the legacy helper.
+	diff := now.Sub(anchor)
+	if diff == math.MaxInt64 {
+		return now.Add(interval)
+	}
+
+	intervals := int64(diff/interval) + 1
+
+	// Guard against int64 overflow when multiplying intervals by the
+	// interval; the saturated fallback bounds the result.
+	if intervals > math.MaxInt64/int64(interval) {
+		return now.Add(interval)
+	}
+
+	return anchor.Add(time.Duration(intervals) * interval)
+}
+
+// intervalOnlySubDailyDuration reports the absolute duration of a plain
+// sub-daily rule: FREQ=HOURLY/MINUTELY/SECONDLY with no BY, COUNT or UNTIL
+// part. Those rules are exactly the shapes the legacy migration writes
+// (R1 mapping table rows 1-5) and their occurrence lattice is
+// anchor + k*(INTERVAL x unit), computable in closed form. Any additional
+// part - or any FREQ >= DAILY - returns false and keeps the iterator walk.
+func intervalOnlySubDailyDuration(options rr.ROption) (time.Duration, bool) {
+	if options.Freq < rr.HOURLY {
+		return 0, false
+	}
+	if !intervalOnlyParts(options) {
+		return 0, false
+	}
+
+	d := subDailyIntervalDuration(options)
+	if d == time.Duration(math.MaxInt64) {
+		// A gigantic INTERVAL would saturate the duration product; such
+		// rules keep the walk (they exhaust the library's year space or
+		// trip the cap with the per-unit fallback).
+		return 0, false
+	}
+	return d, true
+}
+
+// intervalOnlyParts reports whether a rule carries nothing beyond FREQ and
+// INTERVAL: no BY part, no COUNT, no UNTIL.
+func intervalOnlyParts(options rr.ROption) bool {
+	return len(options.Bysetpos) == 0 &&
+		len(options.Bymonth) == 0 &&
+		len(options.Bymonthday) == 0 &&
+		len(options.Byyearday) == 0 &&
+		len(options.Byweekno) == 0 &&
+		len(options.Byweekday) == 0 &&
+		len(options.Byhour) == 0 &&
+		len(options.Byminute) == 0 &&
+		len(options.Bysecond) == 0 &&
+		len(options.Byeaster) == 0 &&
+		options.Count == 0 &&
+		options.Until.IsZero()
+}
+
+// intervalOnlyLatticeStep returns the lattice step (INTERVAL x FREQ unit)
+// of an INTERVAL-only rule for the fixed-length frequencies (SECONDLY
+// through WEEKLY), and false for calendar-stepped frequencies
+// (MONTHLY/YEARLY), rules carrying extra parts, or steps that would
+// overflow. The migration only ever writes SECONDLY..WEEKLY shapes; the
+// helper is total so the test oracles can use it for every lattice rule.
+func intervalOnlyLatticeStep(options rr.ROption) (time.Duration, bool) {
+	if !intervalOnlyParts(options) {
+		return 0, false
+	}
+
+	interval := options.Interval
+	if interval < 1 {
+		interval = 1
+	}
+
+	var unit time.Duration
+	switch options.Freq {
+	case rr.HOURLY:
+		unit = time.Hour
+	case rr.MINUTELY:
+		unit = time.Minute
+	case rr.SECONDLY:
+		unit = time.Second
+	case rr.WEEKLY:
+		unit = 7 * 24 * time.Hour
+	case rr.DAILY:
+		unit = 24 * time.Hour
+	case rr.MONTHLY, rr.YEARLY:
+		// Calendar steps, not a fixed duration.
+		return 0, false
+	default:
+		return 0, false
+	}
+
+	if interval > int(math.MaxInt64/int64(unit)) {
+		return 0, false
+	}
+	return time.Duration(interval) * unit, true
+}
+
+// subDailyIntervalDuration returns INTERVAL x the FREQ unit for a sub-daily
+// frequency (absolute-elapsed per the R2 DST contract), saturating at
+// math.MaxInt64 nanoseconds instead of wrapping on overflow. The sentinel
+// is unambiguous: the guard below keeps every in-range product strictly
+// below math.MaxInt64.
+func subDailyIntervalDuration(options rr.ROption) time.Duration {
+	interval := options.Interval
+	if interval < 1 {
+		interval = 1
+	}
+
+	var unit time.Duration
+	switch options.Freq {
+	case rr.HOURLY:
+		unit = time.Hour
+	case rr.MINUTELY:
+		unit = time.Minute
+	case rr.SECONDLY:
+		unit = time.Second
+	case rr.YEARLY, rr.MONTHLY, rr.WEEKLY, rr.DAILY:
+		// Unreachable: callers gate on Freq >= HOURLY (the sub-daily
+		// set). Saturating keeps the function total should that ever
+		// change; a calendar step has no fixed unit here.
+		return time.Duration(math.MaxInt64)
+	default:
+		return time.Duration(math.MaxInt64)
+	}
+
+	if interval > int(math.MaxInt64/int64(unit)) {
+		return time.Duration(math.MaxInt64)
+	}
+	return time.Duration(interval) * unit
 }
 
 // addCalendarMonths advances t by the given number of calendar months,

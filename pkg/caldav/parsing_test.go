@@ -169,7 +169,7 @@ UID:randomuid
 DTSTAMP:20181201T011204
 SUMMARY:Todo #1
 DESCRIPTION:Lorem Ipsum
-RRULE:FREQ=HOURLY
+RRULE:FREQ=BIWEEKLY
 LAST-MODIFIED:00010101T000000
 END:VTODO
 END:VCALENDAR`,
@@ -180,6 +180,8 @@ END:VCALENDAR`,
 				Description: "Lorem Ipsum",
 				// A bad rule must not sink the whole VTODO (design 6.2): the
 				// task imports with its other fields, RepeatRule stays empty.
+				// (FREQ=HOURLY used to be this example; the sub-daily validator
+				// lift R2 made it valid - an unknown FREQ is invalid again.)
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
 		},
@@ -939,6 +941,12 @@ func TestRepeatRuleRoundTrip(t *testing.T) {
 		"FREQ=MONTHLY;INTERVAL=3;COUNT=10",
 		"FREQ=MONTHLY;BYMONTHDAY=15;UNTIL=20300101T000000Z",
 		"FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU",
+		// Sub-daily rows (R2 round-trip hole fix): before the validator
+		// lift these exports were silently dropped on import, losing the
+		// recurrence of every legacy sub-hourly task on re-import.
+		"FREQ=HOURLY;INTERVAL=1",
+		"FREQ=SECONDLY;INTERVAL=90",
+		"FREQ=MINUTELY;BYHOUR=9,17",
 	}
 
 	for _, rule := range rules {
@@ -972,6 +980,40 @@ func TestRepeatRuleRoundTrip(t *testing.T) {
 			assert.Equal(t, first, second)
 		})
 	}
+}
+
+// TestLegacyIntervalExportRoundTrip pins the R2 round-trip hole fix end to
+// end: a legacy repeating task (repeat_after=3600, no rule) exports via the
+// shared recurrence.LegacyIntervalToRRule mapping, and the import path -
+// which runs the same Validate that guards user input - now accepts the
+// sub-daily rule instead of silently dropping it. Before the validator
+// lift, export -> import lost the recurrence of every legacy sub-hourly
+// task; after it, the re-export is byte-identical (fixed point).
+func TestLegacyIntervalExportRoundTrip(t *testing.T) {
+	cfg := &Config{Name: "test", ProdID: "prod"}
+	todo := &Todo{
+		Summary:     "legacy hourly",
+		UID:         "legacy-hourly-uid",
+		Timestamp:   time.Unix(1543626724, 0),
+		RepeatAfter: 3600,
+	}
+
+	first := ParseTodos(cfg, []*Todo{todo})
+	require.Contains(t, first, "RRULE:FREQ=HOURLY;INTERVAL=1")
+
+	parsed, err := ParseTaskFromVTODO(first)
+	require.NoError(t, err)
+	require.Equal(t, "FREQ=HOURLY;INTERVAL=1", parsed.RepeatRule, "the imported task must carry the rule, not drop it")
+
+	// Re-export with the imported rule: the stored-rule path emits it
+	// verbatim, byte-identical to the legacy-interval export.
+	second := ParseTodos(cfg, []*Todo{{
+		Summary:    "legacy hourly",
+		UID:        "legacy-hourly-uid",
+		Timestamp:  time.Unix(1543626724, 0),
+		RepeatRule: parsed.RepeatRule,
+	}})
+	assert.Equal(t, first, second)
 }
 
 func TestGetCaldavTodosForTasks(t *testing.T) {

@@ -87,20 +87,50 @@ func TestTask_RepeatRule(t *testing.T) {
 		assert.Equal(t, "FREQ=WEEKLY;BYDAY=MO", got.RepeatRule)
 	})
 
-	t.Run("create rejects repeat_mode 1 combined with a rule", func(t *testing.T) {
+	t.Run("create accepts repeat_mode 1 combined with a rule (migration dual-write shape)", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 		s := db.NewSession()
 		defer s.Close()
 
+		// R3 Fix A: the automatic migration dual-writes monthly tasks
+		// (repeat_mode 1 + repeat_rule); the combination must be legal so
+		// migrated tasks stay editable. The rule supersedes the legacy
+		// mode everywhere; the legacy fields remain the fallback should
+		// the rule ever be cleared.
 		task := &Task{
-			Title:      "conflict",
+			Title:      "migrated monthly",
 			ProjectID:  1,
-			RepeatRule: "FREQ=MONTHLY",
+			RepeatRule: "FREQ=MONTHLY;BYMONTHDAY=15",
 			RepeatMode: TaskRepeatModeMonth,
 		}
-		err := task.Create(s, u)
-		require.Error(t, err)
-		assert.True(t, IsErrInvalidTaskRepeatRule(err))
+		require.NoError(t, task.Create(s, u))
+		require.NoError(t, s.Commit())
+
+		got := &Task{ID: task.ID}
+		require.NoError(t, got.ReadOne(s, u))
+		assert.Equal(t, "FREQ=MONTHLY;BYMONTHDAY=15", got.RepeatRule)
+		assert.Equal(t, TaskRepeatModeMonth, got.RepeatMode)
+	})
+
+	t.Run("create accepts a sub-daily rule (validator lift)", func(t *testing.T) {
+		db.LoadAndAssertFixtures(t)
+		s := db.NewSession()
+		defer s.Close()
+
+		// R2 decision 1: SECONDLY is what makes every legacy repeat_after
+		// value expressible; sub-daily rules must validate at the model
+		// level too.
+		task := &Task{
+			Title:      "every 90 seconds",
+			ProjectID:  1,
+			RepeatRule: "FREQ=SECONDLY;INTERVAL=90",
+		}
+		require.NoError(t, task.Create(s, u))
+		require.NoError(t, s.Commit())
+
+		got := &Task{ID: task.ID}
+		require.NoError(t, got.ReadOne(s, u))
+		assert.Equal(t, "FREQ=SECONDLY;INTERVAL=90", got.RepeatRule)
 	})
 
 	t.Run("create rejects an invalid rule", func(t *testing.T) {
@@ -108,10 +138,12 @@ func TestTask_RepeatRule(t *testing.T) {
 		s := db.NewSession()
 		defer s.Close()
 
+		// RFC 5545 3.3.10 combination reject (parser-enforced, pinned at
+		// the model level too): BYMONTHDAY cannot combine with WEEKLY.
 		task := &Task{
 			Title:      "bad rule",
 			ProjectID:  1,
-			RepeatRule: "FREQ=HOURLY",
+			RepeatRule: "FREQ=WEEKLY;BYMONTHDAY=15",
 		}
 		err := task.Create(s, u)
 		require.Error(t, err)
@@ -195,21 +227,29 @@ func TestTask_RepeatRule(t *testing.T) {
 		assert.True(t, IsErrInvalidTaskRepeatRule(err))
 	})
 
-	t.Run("update rejects switching a rule task to repeat_mode 1", func(t *testing.T) {
+	t.Run("update accepts switching a rule task to repeat_mode 1 (rule supersedes)", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 		s := db.NewSession()
 		defer s.Close()
 
-		task := &Task{Title: "monthly conflict", ProjectID: 1, RepeatRule: "FREQ=MONTHLY"}
+		// R3 Fix A: the combination is legal (the migration creates it);
+		// the update flow validates the merged state, so a title-only edit
+		// on a migrated monthly task must also pass - pinned by the
+		// explicit mode switch here.
+		task := &Task{Title: "monthly with rule", ProjectID: 1, RepeatRule: "FREQ=MONTHLY;BYMONTHDAY=15"}
 		require.NoError(t, task.Create(s, u))
 		require.NoError(t, s.Commit())
 
 		full := &Task{ID: task.ID}
 		require.NoError(t, full.ReadOne(s, u))
 		full.RepeatMode = TaskRepeatModeMonth
-		err := full.Update(s, u)
-		require.Error(t, err)
-		assert.True(t, IsErrInvalidTaskRepeatRule(err))
+		require.NoError(t, full.Update(s, u))
+		require.NoError(t, s.Commit())
+
+		got := &Task{ID: task.ID}
+		require.NoError(t, got.ReadOne(s, u))
+		assert.Equal(t, TaskRepeatModeMonth, got.RepeatMode)
+		assert.Equal(t, "FREQ=MONTHLY;BYMONTHDAY=15", got.RepeatRule)
 	})
 
 	t.Run("bulk update sets repeat_rule through the fields allowlist", func(t *testing.T) {
@@ -230,21 +270,26 @@ func TestTask_RepeatRule(t *testing.T) {
 		assert.Equal(t, "FREQ=WEEKLY;BYDAY=MO", got.RepeatRule)
 	})
 
-	t.Run("bulk update rejects an unknown recurrence field combination", func(t *testing.T) {
+	t.Run("bulk update sets repeat_mode together with repeat_rule", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
 		s := db.NewSession()
 		defer s.Close()
 
-		// Task 1 fixture has no rule; setting mode 1 together with a rule in
-		// one bulk update must be rejected by the combination check.
+		// R3 Fix A: mode 1 + rule is a legal combination (the migration
+		// dual-write shape), so the bulk allowlist accepts both fields
+		// together.
 		bt := &BulkTask{
 			TaskIDs: []int64{1},
 			Fields:  []string{"repeat_rule", "repeat_mode"},
-			Values:  &Task{RepeatRule: "FREQ=MONTHLY", RepeatMode: TaskRepeatModeMonth},
+			Values:  &Task{RepeatRule: "FREQ=MONTHLY;BYMONTHDAY=15", RepeatMode: TaskRepeatModeMonth},
 		}
-		err := bt.Update(s, u)
-		require.Error(t, err)
-		assert.True(t, IsErrInvalidTaskRepeatRule(err))
+		require.NoError(t, bt.Update(s, u))
+		require.NoError(t, s.Commit())
+
+		got := &Task{ID: 1}
+		require.NoError(t, got.ReadOne(s, u))
+		assert.Equal(t, "FREQ=MONTHLY;BYMONTHDAY=15", got.RepeatRule)
+		assert.Equal(t, TaskRepeatModeMonth, got.RepeatMode)
 	})
 
 	t.Run("duplicate carries the rule over", func(t *testing.T) {
@@ -374,7 +419,7 @@ func TestUpdateDone_RepeatRule(t *testing.T) {
 		// Write-time validation rejects this rule; only a direct database
 		// edit could store it. The wiring logs and declines to guess.
 		due := time.Now().Truncate(time.Second).Add(-48 * time.Hour)
-		oldTask := &Task{Done: false, RepeatRule: "FREQ=HOURLY", DueDate: due}
+		oldTask := &Task{Done: false, RepeatRule: "FREQ=BIWEEKLY", DueDate: due}
 		newTask := &Task{Done: true, DueDate: due}
 		updateDone(oldTask, newTask)
 
@@ -382,20 +427,74 @@ func TestUpdateDone_RepeatRule(t *testing.T) {
 		assert.True(t, newTask.DueDate.Equal(due))
 	})
 
-	t.Run("a rule task without a due date re-opens with its dates untouched", func(t *testing.T) {
-		reminder := time.Now().Add(-time.Hour)
+	t.Run("a due-date-less mode-0 rule task advances its travelling dates (Fix B)", func(t *testing.T) {
+		// Alex's prod shapes: mode 0, no due date, start_date set (the
+		// executor cycle clock). Completing minutes after the start must
+		// advance start_date exactly one full interval, strictly future -
+		// the legacy setTaskDatesDefault parity the tooling verification
+		// depends on (R3 Fix B, R1 D7 normal cycle).
+		now := time.Now()
+		start := now.Add(-10 * time.Minute)
 		oldTask := &Task{
 			Done:       false,
 			RepeatRule: "FREQ=DAILY",
-			Reminders:  []*TaskReminder{{Reminder: reminder}},
+			StartDate:  start,
+			EndDate:    start.Add(2 * time.Hour),
+			Reminders:  []*TaskReminder{{Reminder: start.Add(-1 * time.Hour)}},
 		}
 		newTask := &Task{Done: true}
 		updateDone(oldTask, newTask)
 
 		assert.False(t, newTask.Done)
+		assert.True(t, newTask.DueDate.IsZero(), "no due date appears from nowhere")
+		// delta = next-now with next = trunc(now)+24h -> delta in
+		// (24h-1s, 24h]; the shifted dates land within that bound.
+		assert.True(t, newTask.StartDate.After(start.Add(24*time.Hour-time.Second)), "got %v", newTask.StartDate)
+		assert.False(t, newTask.StartDate.After(start.Add(24*time.Hour)), "got %v", newTask.StartDate)
+		assert.True(t, newTask.StartDate.After(now), "the cycle clock must advance strictly future, got %v", newTask.StartDate)
+		// End keeps its span (2h after start); the reminder keeps its
+		// offset, shifted by the same delta.
+		assert.Equal(t, 2*time.Hour, newTask.EndDate.Sub(newTask.StartDate), "got %v", newTask.EndDate)
+		assert.True(t, newTask.Reminders[0].Reminder.After(start.Add(-1*time.Hour).Add(24*time.Hour-time.Second)), "got %v", newTask.Reminders[0].Reminder)
+		assert.False(t, newTask.Reminders[0].Reminder.After(start.Add(-1*time.Hour).Add(24*time.Hour)), "got %v", newTask.Reminders[0].Reminder)
+	})
+
+	t.Run("a due-date-less mode-2 rule task re-anchors start absolutely (D7 refinement)", func(t *testing.T) {
+		// Legacy setTaskDatesFromCurrentDateRepeat no-due re-anchors start
+		// to now+interval absolutely; the plain delta shift would be off
+		// by (now - oldStart). Exact parity: start := next, end keeps its
+		// offset from start (R1 D7).
+		start := time.Now().Add(-3 * 24 * time.Hour) // far past: mode 0 would delta-shift, mode 2 re-anchors
+		end := start.Add(2 * time.Hour)
+		oldTask := &Task{
+			Done:       false,
+			RepeatRule: "FREQ=DAILY",
+			RepeatMode: TaskRepeatModeFromCurrentDate,
+			StartDate:  start,
+			EndDate:    end,
+		}
+		newTask := &Task{Done: true}
+		updateDone(oldTask, newTask)
+
+		assert.False(t, newTask.Done)
+		before := time.Now()
+		// start := next = trunc(now')+24h for the helper's now' (a hair
+		// after the test's now): within a minute of now+24h.
+		assert.True(t, newTask.StartDate.After(before.Add(24*time.Hour-time.Minute)), "got %v", newTask.StartDate)
+		assert.False(t, newTask.StartDate.After(before.Add(24*time.Hour+time.Minute)), "got %v", newTask.StartDate)
+		// End keeps its 2h offset from the new start (shiftTime semantics).
+		assert.Equal(t, newTask.EndDate.Sub(newTask.StartDate), end.Sub(start), "got %v", newTask.EndDate)
+	})
+
+	t.Run("a due-date-less rule task with no travelling dates still re-opens", func(t *testing.T) {
+		oldTask := &Task{Done: false, RepeatRule: "FREQ=DAILY"}
+		newTask := &Task{Done: true}
+		updateDone(oldTask, newTask)
+
+		assert.False(t, newTask.Done)
 		assert.True(t, newTask.DueDate.IsZero())
-		require.Len(t, newTask.Reminders, 1)
-		assert.True(t, newTask.Reminders[0].Reminder.Equal(reminder), "no delta reference, no shift")
+		assert.True(t, newTask.StartDate.IsZero())
+		assert.True(t, newTask.EndDate.IsZero())
 	})
 
 	t.Run("a re-opened rule task starts with a fresh checklist", func(t *testing.T) {
@@ -411,11 +510,11 @@ func TestUpdateDone_RepeatRule(t *testing.T) {
 }
 
 func TestErrInvalidTaskRepeatRule(t *testing.T) {
-	err := ErrInvalidTaskRepeatRule{Rule: "FREQ=HOURLY", Reason: "sub-daily rules are not supported"}
+	err := ErrInvalidTaskRepeatRule{Rule: "FREQ=WEEKLY;BYMONTHDAY=15", Reason: "BYMONTHDAY=15 cannot be used with FREQ=WEEKLY"}
 	assert.True(t, IsErrInvalidTaskRepeatRule(err))
 	assert.False(t, IsErrInvalidTaskRepeatRule(ErrTaskCannotBeEmpty{}))
 	httpErr := err.HTTPError()
 	assert.Equal(t, 400, httpErr.HTTPCode)
 	assert.Equal(t, ErrCodeInvalidTaskRepeatRule, httpErr.Code)
-	assert.Contains(t, httpErr.Message, "sub-daily rules are not supported")
+	assert.Contains(t, httpErr.Message, "BYMONTHDAY=15 cannot be used with FREQ=WEEKLY")
 }
