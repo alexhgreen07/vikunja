@@ -178,10 +178,8 @@ END:VCALENDAR`,
 				Title:       "Todo #1",
 				UID:         "randomuid",
 				Description: "Lorem Ipsum",
-				// A bad rule must not sink the whole VTODO (design 6.2): the
-				// task imports with its other fields, RepeatRule stays empty.
-				// (FREQ=HOURLY used to be this example; the sub-daily validator
-				// lift R2 made it valid - an unknown FREQ is invalid again.)
+				// A bad rule must not sink the whole VTODO (design 6.2): the task
+				// imports with its other fields, RepeatRule stays empty.
 				Updated: time.Unix(1543626724, 0).In(config.GetTimeZone()),
 			},
 		},
