@@ -17,6 +17,12 @@
 					<option value="none">
 						{{ $t('task.repeat.ruleNone') }}
 					</option>
+					<option value="hourly">
+						{{ ruleHours === 1 ? $t('task.repeat.ruleHourly') : $t('task.repeat.ruleEveryHours', {count: ruleHours}) }}
+					</option>
+					<option value="minutely">
+						{{ ruleMinutes === 1 ? $t('task.repeat.ruleMinutely') : $t('task.repeat.ruleEveryMinutes', {count: ruleMinutes}) }}
+					</option>
 					<option value="daily">
 						{{ $t('task.repeat.everyDay') }}
 					</option>
@@ -48,8 +54,14 @@
 			</div>
 		</div>
 
+		<!--
+			Contextual sub-control for the chosen preset (R4 section 2): the interval
+			rows below are part of the RRULE grammar, not legacy controls - only the
+			selected preset's row is ever visible, so the section stays compact and no
+			legacy "each [N] [unit]" box can coexist with a rule.
+		-->
 		<div
-			v-if="rulePreset === 'weeks' || rulePreset === 'months'"
+			v-if="hasIntervalPreset"
 			class="is-flex is-align-items-center mbe-2"
 		>
 			<p class="pis-4">
@@ -57,7 +69,27 @@
 			</p>
 			<div class="control">
 				<input
-					v-if="rulePreset === 'weeks'"
+					v-if="rulePreset === 'hourly'"
+					v-model.number="ruleHours"
+					class="input"
+					type="number"
+					min="1"
+					max="99"
+					:disabled="disabled || undefined"
+					@change="applyRuleParams"
+				>
+				<input
+					v-else-if="rulePreset === 'minutely'"
+					v-model.number="ruleMinutes"
+					class="input"
+					type="number"
+					min="1"
+					max="99"
+					:disabled="disabled || undefined"
+					@change="applyRuleParams"
+				>
+				<input
+					v-else-if="rulePreset === 'weeks'"
 					v-model.number="ruleWeeks"
 					class="input"
 					type="number"
@@ -78,7 +110,7 @@
 				>
 			</div>
 			<p class="pis-4">
-				{{ rulePreset === 'weeks' ? $t('task.repeat.weeks') : $t('task.repeat.ruleUnitMonths') }}
+				{{ intervalUnitLabel }}
 			</p>
 		</div>
 
@@ -144,54 +176,29 @@
 			</p>
 		</div>
 
-		<hr>
-
-		<div class="button-group mbs-2">
-			<XButton
-				variant="secondary"
-				class="is-small"
-				@click="() => setRepeatAfter(1, 'days')"
-			>
-				{{ $t('task.repeat.everyDay') }}
-			</XButton>
-			<XButton
-				variant="secondary"
-				class="is-small"
-				@click="() => setRepeatAfter(1, 'weeks')"
-			>
-				{{ $t('task.repeat.everyWeek') }}
-			</XButton>
-			<XButton
-				variant="secondary"
-				class="is-small"
-				@click="() => setRepeatAfter(30, 'days')"
-			>
-				{{ $t('task.repeat.every30d') }}
-			</XButton>
-		</div>
-		<div class="is-flex is-align-items-center mbe-2">
+		<!--
+			Anchor-only mode select (R4 section 1 control 7): Default vs From
+			completion date. Monthly disappeared - a monthly RRULE supersedes it, and
+			once a rule is set the server treats mode 1 like mode 0 (R5.1), so the
+			anchor is orthogonal to frequency.
+		-->
+		<div class="is-flex is-align-items-center">
 			<label
 				for="repeatMode"
 				class="is-fullwidth"
 			>
-				{{ $t('task.repeat.mode') }}:
+				{{ $t('task.repeat.anchor') }}:
 			</label>
 			<div class="control">
 				<div class="select">
 					<select
 						id="repeatMode"
 						v-model="task.repeat_mode"
+						:disabled="disabled || undefined"
 						@change="onModeChange"
 					>
 						<option :value="TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT">
 							{{ $t('misc.default') }}
-						</option>
-						<option
-							:value="TASK_REPEAT_MODES.REPEAT_MODE_MONTH"
-							:disabled="hasRule || undefined"
-							:title="hasRule ? $t('task.repeat.ruleMonthlyModeConflict') : undefined"
-						>
-							{{ $t('task.repeat.monthly') }}
 						</option>
 						<option :value="TASK_REPEAT_MODES.REPEAT_MODE_FROM_CURRENT_DATE">
 							{{ $t('task.repeat.fromCurrentDate') }}
@@ -200,66 +207,17 @@
 				</div>
 			</div>
 		</div>
-		<p
-			v-if="hasRule"
-			class="help mbe-2"
-		>
-			{{ $t('task.repeat.ruleMonthlyModeConflict') }}
-		</p>
-		<div
-			v-if="task.repeat_mode !== TASK_REPEAT_MODES.REPEAT_MODE_MONTH"
-			class="is-flex"
-		>
-			<p class="pis-4">
-				{{ $t('task.repeat.each') }}
-			</p>
-			<div class="field has-addons is-fullwidth">
-				<div class="control">
-					<input
-						v-model="repeatAfter.amount"
-						:disabled="disabled || undefined"
-						class="input"
-						:placeholder="$t('task.repeat.specifyAmount')"
-						type="number"
-						min="0"
-						@change="updateData"
-					>
-				</div>
-				<div class="control">
-					<div class="select">
-						<select
-							v-model="repeatAfter.type"
-							:disabled="disabled || undefined"
-							@change="updateData"
-						>
-							<option value="hours">
-								{{ $t('task.repeat.hours') }}
-							</option>
-							<option value="days">
-								{{ $t('task.repeat.days') }}
-							</option>
-							<option value="weeks">
-								{{ $t('task.repeat.weeks') }}
-							</option>
-						</select>
-					</div>
-				</div>
-			</div>
-		</div>
 	</div>
 </template>
 
 <script setup lang="ts">
-import {computed, ref, reactive, watch} from 'vue'
+import {computed, ref, watch} from 'vue'
 import {useI18n} from 'vue-i18n'
 
-import {error} from '@/message'
-
 import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
-import type {IRepeatAfter} from '@/types/IRepeatAfter'
 import type {Task as ITask} from '@/client/generated'
-import {createTaskDraft, parseRepeatAfter, repeatAfterToSeconds} from '@/helpers/task'
-import {buildPresetRule, matchPreset, quickRuleCheck, stripRulePrefix, type RepeatPreset} from '@/helpers/repeatRule'
+import {createTaskDraft} from '@/helpers/task'
+import {buildPresetRule, legacyTaskToRule, matchPreset, quickRuleCheck, stripRulePrefix, type RepeatPreset} from '@/helpers/repeatRule'
 
 const props = withDefaults(defineProps<{
 	modelValue: ITask | undefined,
@@ -275,33 +233,72 @@ const emit = defineEmits<{
 const {t} = useI18n({useScope: 'global'})
 
 const task = ref<ITask>(createTaskDraft())
-const repeatAfter = reactive({
-	amount: 0,
-	type: '',
-})
 
-// Recurrence rule state (design 7.2): the preset select drives task.repeat_rule;
-// the legacy interval controls below stay as the fallback path. The two are
-// mutually exclusive - touching one clears the other - so the user never has to
-// guess which mode is active.
+// RRULE-first recurrence state (R4 design): the preset select is the single
+// recurrence control and drives task.repeat_rule; the legacy repeat_after/repeat_mode
+// edit controls are gone (migrate-on-edit conversion below keeps old tasks visible
+// through the rule concept). The anchor select is the only mode surface left.
 const rulePreset = ref<RepeatPreset>('none')
+const ruleHours = ref(1)
+const ruleMinutes = ref(1)
 const ruleWeeks = ref(2)
 const ruleMonths = ref(2)
 const ruleDay = ref<number | 'last'>(1)
 const ruleAdvancedInput = ref('')
 const ruleError = ref('')
 
-const hasRule = computed(() => (task.value.repeat_rule ?? '') !== '')
+const hasIntervalPreset = computed(() =>
+	rulePreset.value === 'hourly'
+	|| rulePreset.value === 'minutely'
+	|| rulePreset.value === 'weeks'
+	|| rulePreset.value === 'months',
+)
+
+const intervalUnitLabel = computed(() => {
+	switch (rulePreset.value) {
+		case 'hourly':
+			return t('task.repeat.ruleUnitHours')
+		case 'minutely':
+			return t('task.repeat.ruleUnitMinutes')
+		case 'weeks':
+			return t('task.repeat.weeks')
+		default:
+			return t('task.repeat.ruleUnitMonths')
+	}
+})
 
 watch(
 	() => props.modelValue,
 	(value) => {
 		if (!value) return
 		task.value = {...value}
-		if (typeof value.repeat_after !== 'undefined') {
-			Object.assign(repeatAfter, parseRepeatAfter(value.repeat_after))
+		// Migrate-on-edit (R4 section 4): a task whose recurrence still lives in the
+		// legacy fields is converted client-side to its equivalent RRULE so the editor
+		// only ever shows the rule concept. The conversion is display-only - nothing
+		// is emitted until the user touches a recurrence control, so merely opening
+		// the editor never writes to the server; the server-side backfill migration
+		// covers tasks this editor never touches (reversible dual-write strategy b).
+		const wasMonthlyMode = task.value.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH
+		const converted = legacyTaskToRule({
+			repeat_after: task.value.repeat_after,
+			repeat_mode: task.value.repeat_mode,
+			repeat_rule: task.value.repeat_rule ?? '',
+			due_date: task.value.due_date,
+		})
+		if ((task.value.repeat_rule ?? '') === '' && converted !== '') {
+			task.value.repeat_rule = converted
+			// Mutual exclusion: the converted rule supersedes the legacy interval, so
+			// the local model zeroes it (applyRule does the same on every rule write).
+			task.value.repeat_after = 0
 		}
-		applyRuleFromServer(value.repeat_rule ?? '')
+		if (wasMonthlyMode) {
+			// Monthly has no anchor option anymore (R4 control 7). With a rule set the
+			// server treats mode 1 exactly like mode 0 (R5.1 Fix A), so normalizing the
+			// display to Default changes no behavior; without a rule the conversion
+			// above always produced one, so mode 1 never survives a load unconverted.
+			task.value.repeat_mode = TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT
+		}
+		applyRuleFromServer(task.value.repeat_rule ?? '')
 	},
 	{
 		immediate: true,
@@ -319,19 +316,29 @@ function applyRuleFromServer(rule: string) {
 	ruleAdvancedInput.value = rule
 	const matched = matchPreset(rule)
 	rulePreset.value = matched?.preset ?? 'advanced'
-	if (matched?.preset === 'weeks' && matched.interval !== undefined) ruleWeeks.value = matched.interval
-	if (matched?.preset === 'months' && matched.interval !== undefined) ruleMonths.value = matched.interval
+	if (matched?.interval !== undefined) {
+		if (matched.preset === 'hourly') ruleHours.value = matched.interval
+		else if (matched.preset === 'minutely') ruleMinutes.value = matched.interval
+		else if (matched.preset === 'weeks') ruleWeeks.value = matched.interval
+		else if (matched.preset === 'months') ruleMonths.value = matched.interval
+	}
 	if (matched?.day !== undefined) ruleDay.value = matched.day
 }
 
 function presetParams() {
-	return {
-		interval: rulePreset.value === 'weeks'
-			? ruleWeeks.value
-			: rulePreset.value === 'months'
-				? ruleMonths.value
-				: undefined,
-		day: rulePreset.value === 'monthDay' ? ruleDay.value : undefined,
+	switch (rulePreset.value) {
+		case 'hourly':
+			return {interval: ruleHours.value}
+		case 'minutely':
+			return {interval: ruleMinutes.value}
+		case 'weeks':
+			return {interval: ruleWeeks.value}
+		case 'months':
+			return {interval: ruleMonths.value}
+		case 'monthDay':
+			return {day: ruleDay.value}
+		default:
+			return {}
 	}
 }
 
@@ -351,23 +358,30 @@ function onPresetChange() {
 }
 
 function applyRuleParams() {
-	if (rulePreset.value === 'weeks' || rulePreset.value === 'months' || rulePreset.value === 'monthDay') {
-		applyRule(buildPresetRule(rulePreset.value, presetParams()))
+	const preset = rulePreset.value
+	if (
+		preset === 'hourly'
+		|| preset === 'minutely'
+		|| preset === 'weeks'
+		|| preset === 'months'
+		|| preset === 'monthDay'
+	) {
+		applyRule(buildPresetRule(preset, presetParams()))
 	}
 }
 
 function applyRule(rule: string) {
 	if (!task.value) return
 	task.value.repeat_rule = rule
-	if (rule !== '') {
-		// Mutual exclusion (design 7.2): the rule supersedes the legacy interval,
-		// and the server rejects monthly mode combined with a rule, so fall back
-		// to the default mode rather than sending a combination that 400s.
-		task.value.repeat_after = 0
-		Object.assign(repeatAfter, {amount: 0, type: ''})
-		if (task.value.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH) {
-			task.value.repeat_mode = TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT
-		}
+	// RRULE-first mutual exclusion (R4 section 1): the legacy controls are gone, so
+	// any change in this section owns the full recurrence state. A set rule supersedes
+	// the legacy fields server-side (R5.1), and an empty rule means no recurrence at
+	// all - a leftover legacy interval would keep the task repeating with no visible
+	// control. The migration backfill keeps the server-side legacy value for tasks
+	// this editor never touches (strategy b rollback fallback).
+	task.value.repeat_after = 0
+	if (task.value.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH) {
+		task.value.repeat_mode = TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT
 	}
 	emit('update:modelValue', task.value)
 }
@@ -380,7 +394,9 @@ function onAdvancedRuleChange() {
 		return
 	}
 	// Light client-side shape check only; the server's validation is the truth and
-	// its error messages surface through the mutation error handling.
+	// its error messages surface through the mutation error handling. Sub-daily
+	// frequencies (HOURLY/MINUTELY/SECONDLY) pass since R2; the advanced input is
+	// where SECONDLY lives (no dropdown preset).
 	if (quickRuleCheck(raw) !== null) {
 		ruleError.value = t('task.repeat.ruleShapeError')
 		return
@@ -390,52 +406,9 @@ function onAdvancedRuleChange() {
 }
 
 function onModeChange() {
-	if ((task.value?.repeat_rule ?? '') !== '') {
-		// Default and From-current-date stay meaningful with a rule (they choose the
-		// anchor); Monthly is disabled while a rule is set, so any change here is a
-		// valid anchor switch and can be sent as-is.
-		emit('update:modelValue', task.value)
-		return
-	}
-	updateData()
-}
-
-function updateData() {
-	if (!task.value) return
-
-	const clearedRule = (task.value.repeat_rule ?? '') !== ''
-
-	if (task.value.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT && repeatAfter.amount < 0) {
-		error({message: t('task.repeat.invalidAmount')})
-		return
-	}
-
-	if (clearedRule) {
-		// Touching the legacy controls clears any rule (design 7.2 mutual exclusion).
-		// The clear must reach the server even when the legacy side stays empty.
-		task.value.repeat_rule = ''
-		rulePreset.value = 'none'
-		ruleAdvancedInput.value = ''
-		ruleError.value = ''
-		task.value.repeat_after = repeatAfterToSeconds(repeatAfter as IRepeatAfter)
-		emit('update:modelValue', task.value)
-		return
-	}
-
-	if (
-		(task.value.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT && repeatAfter.amount === 0) ||
-		(task.value.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_FROM_CURRENT_DATE && repeatAfter.amount === 0)
-	) {
-		return
-	}
-
-	task.value.repeat_after = repeatAfterToSeconds(repeatAfter as IRepeatAfter)
+	// Anchor-only switch (Default vs From completion date); the rule, if any,
+	// travels with the task. Monthly is gone, so there is no conflict to guard.
 	emit('update:modelValue', task.value)
-}
-
-function setRepeatAfter(amount: number, type: IRepeatAfter['type']) {
-	Object.assign(repeatAfter, { amount, type})
-	updateData()
 }
 </script>
 
@@ -446,20 +419,5 @@ p {
 
 .input {
 	min-inline-size: 2rem;
-}
-
-.button-group {
-	display: flex;
-	justify-content: center;
-
-	:deep(.button:not(:last-child)) {
-		border-start-end-radius: 0;
-		border-end-end-radius: 0;
-	}
-
-	:deep(.button:not(:first-child)) {
-		border-start-start-radius: 0;
-		border-end-start-radius: 0;
-	}
 }
 </style>

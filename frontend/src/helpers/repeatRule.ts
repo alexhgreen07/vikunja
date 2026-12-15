@@ -1,5 +1,6 @@
-import {parseRepeatAfter} from '@/helpers/task'
+import {secondsToPeriod} from '@/helpers/time/period'
 import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
+import type {IRepeatAfter} from '@/types/IRepeatAfter'
 
 // Client-side companion to the backend pkg/recurrence.Validate (P1 design 3.4/7.x,
 // epic task 3322). The server is the single source of truth for rule validity: these
@@ -8,10 +9,20 @@ import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
 // allowed set) so obvious garbage does not need a round trip. Canonical part order
 // and normalization live in the server (kentonium3/rrule-go String()); the preset
 // builder below emits strings that are already in that canonical form (P2 corpus).
+//
+// R4/R5.2 extension (RRULE-first replacement): the allowed frequency set covers the
+// sub-daily RFC frequencies (R2 ruling: SECONDLY included for full legacy coverage),
+// hourly/minutely join the preset grammar, and the legacy migration helpers
+// (legacyIntervalToRule/legacyTaskToRule) mirror the backend pkg/recurrence
+// LegacyIntervalToRRule + the repeat_rule backfill migration so the editor shows the
+// same rule the server would store (export fixed-point).
 
 export const REPEAT_RULE_MAX_LENGTH = 1024
 
-export const ALLOWED_RULE_FREQUENCIES = ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY'] as const
+// R2 ruling: the full RFC 5545 frequency set, sub-daily included. SECONDLY stays out
+// of the dropdown presets (advanced-input escape hatch + how migrated sub-minute
+// tasks display); it is valid here so the advanced input and the humanizer accept it.
+export const ALLOWED_RULE_FREQUENCIES = ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY', 'HOURLY', 'MINUTELY', 'SECONDLY'] as const
 
 export type RepeatPreset =
 	| 'none'
@@ -20,6 +31,8 @@ export type RepeatPreset =
 	| 'weeks'
 	| 'monthDay'
 	| 'months'
+	| 'hourly'
+	| 'minutely'
 	| 'quarterly'
 	| 'semiannual'
 	| 'yearly'
@@ -100,6 +113,14 @@ function clampInterval(value?: number): number {
 	return Math.min(99, Math.max(2, Math.trunc(value)))
 }
 
+// Sub-daily presets carry INTERVAL=1 as their bare form (FREQ=HOURLY, not
+// FREQ=HOURLY;INTERVAL=1 - same canonical collapse the weekly/daily presets use),
+// so their interval range starts at 1 instead of 2.
+function clampSubDailyInterval(value?: number): number {
+	if (value === undefined || !Number.isFinite(value)) return 1
+	return Math.min(99, Math.max(1, Math.trunc(value)))
+}
+
 function clampDay(value?: number | 'last'): number {
 	if (value === undefined || value === 'last' || !Number.isFinite(value)) return 1
 	return Math.min(31, Math.max(1, Math.trunc(value)))
@@ -122,6 +143,14 @@ export function buildPresetRule(preset: RepeatPreset, options: {interval?: numbe
 				: `FREQ=MONTHLY;BYMONTHDAY=${clampDay(options.day)}`
 		case 'months':
 			return `FREQ=MONTHLY;INTERVAL=${clampInterval(options.interval)}`
+		case 'hourly': {
+			const interval = clampSubDailyInterval(options.interval)
+			return interval > 1 ? `FREQ=HOURLY;INTERVAL=${interval}` : 'FREQ=HOURLY'
+		}
+		case 'minutely': {
+			const interval = clampSubDailyInterval(options.interval)
+			return interval > 1 ? `FREQ=MINUTELY;INTERVAL=${interval}` : 'FREQ=MINUTELY'
+		}
 		case 'quarterly':
 			return 'FREQ=MONTHLY;INTERVAL=3'
 		case 'semiannual':
@@ -199,6 +228,12 @@ export function matchPreset(rule: string): PresetMatch | null {
 				return matchMonthlyInterval(interval)
 			case 'YEARLY':
 				return interval > 1 ? {preset: 'advanced'} : {preset: 'yearly'}
+			case 'HOURLY':
+				return {preset: 'hourly', interval}
+			case 'MINUTELY':
+				return {preset: 'minutely', interval}
+			// SECONDLY has no dropdown preset (R4: advanced-input escape hatch);
+			// it falls through to the advanced match below.
 		}
 	}
 
@@ -370,6 +405,24 @@ function humanizeMonthly(raw: string, parsed: ParsedRule, suffix: string): strin
 	return raw
 }
 
+// Sub-daily phrasers (R4 section 3): mirror the daily/weekly structure and reuse
+// the shared suffix; any BY part forces the raw fallback (sub-daily + BY is exotic
+// and mostly rejected by the server's RFC 5545 3.3.10 combination rules anyway).
+function humanizeHourly(raw: string, parsed: ParsedRule, suffix: string): string {
+	if (shapingKeys(parsed).length !== 0) return raw
+	return `${parsed.interval > 1 ? `Every ${parsed.interval} hours` : 'Every hour'}${suffix}`
+}
+
+function humanizeMinutely(raw: string, parsed: ParsedRule, suffix: string): string {
+	if (shapingKeys(parsed).length !== 0) return raw
+	return `${parsed.interval > 1 ? `Every ${parsed.interval} minutes` : 'Every minute'}${suffix}`
+}
+
+function humanizeSecondly(raw: string, parsed: ParsedRule, suffix: string): string {
+	if (shapingKeys(parsed).length !== 0) return raw
+	return `${parsed.interval > 1 ? `Every ${parsed.interval} seconds` : 'Every second'}${suffix}`
+}
+
 function humanizeYearly(raw: string, parsed: ParsedRule, suffix: string): string {
 	const {interval, parts} = parsed
 	const shaping = shapingKeys(parsed)
@@ -404,6 +457,9 @@ export function humanizeRepeatRule(rule: string): string {
 	const suffix = ruleSuffix(parsed.parts)
 	if (suffix === null) return raw
 	if (parsed.parts.has('BYSETPOS')) return humanizeBysetpos(raw, parsed, suffix)
+	if (parsed.freq === 'HOURLY') return humanizeHourly(raw, parsed, suffix)
+	if (parsed.freq === 'MINUTELY') return humanizeMinutely(raw, parsed, suffix)
+	if (parsed.freq === 'SECONDLY') return humanizeSecondly(raw, parsed, suffix)
 	if (parsed.freq === 'DAILY') return humanizeDaily(raw, parsed, suffix)
 	if (parsed.freq === 'WEEKLY') return humanizeWeekly(raw, parsed, suffix)
 	if (parsed.freq === 'MONTHLY') return humanizeMonthly(raw, parsed, suffix)
@@ -438,14 +494,86 @@ export function repeatTooltipContent(task: {repeat_after?: number, repeat_mode?:
 	if (task.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH) {
 		return t('task.repeat.monthly')
 	}
-	const {amount, type} = parseRepeatAfter(task.repeat_after ?? 0)
+	const {unit, amount} = secondsToPeriod(task.repeat_after ?? 0)
 	if (amount === 0) {
 		return task.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_FROM_CURRENT_DATE
 			? t('task.repeat.fromCurrentDate')
 			: ''
 	}
-	const interval = t(`task.repeat.summary.${type}`, {count: amount}, amount)
+	const interval = t(`task.repeat.summary.${unit}`, {count: amount}, amount)
 	return task.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_FROM_CURRENT_DATE
 		? t('task.repeat.summary.fromCurrentDate', {interval})
 		: interval
+}
+
+const SECONDS_PER_MINUTE = 60
+const SECONDS_PER_HOUR = SECONDS_PER_MINUTE * 60
+const SECONDS_PER_DAY = SECONDS_PER_HOUR * 24
+const SECONDS_PER_WEEK = SECONDS_PER_DAY * 7
+
+// Client port of the backend pkg/recurrence.LegacyIntervalToRRule (R5.1), which is
+// itself the lifted CalDAV export mapping: week > day > hour > minute > second
+// precedence, so every legacy repeat_after value maps to an exactly-equivalent
+// INTERVAL-only rule. Keeping the strings byte-identical to the backend is what
+// makes export == import == migrate-on-edit a fixed point (R4 section 4).
+// A non-positive interval is not a repeating state and maps to the empty string.
+export function legacyIntervalToRule(seconds: number): string {
+	if (!Number.isFinite(seconds) || seconds <= 0) return ''
+	const value = Math.trunc(seconds)
+	if (value % SECONDS_PER_WEEK === 0) return `FREQ=WEEKLY;INTERVAL=${value / SECONDS_PER_WEEK}`
+	if (value % SECONDS_PER_DAY === 0) return `FREQ=DAILY;INTERVAL=${value / SECONDS_PER_DAY}`
+	if (value % SECONDS_PER_HOUR === 0) return `FREQ=HOURLY;INTERVAL=${value / SECONDS_PER_HOUR}`
+	if (value % SECONDS_PER_MINUTE === 0) return `FREQ=MINUTELY;INTERVAL=${value / SECONDS_PER_MINUTE}`
+	return `FREQ=SECONDLY;INTERVAL=${value}`
+}
+
+// The stored due day for the mode-1 migration mapping, or null for a zero/unset/
+// unparseable due date. The API serializes the Go zero time as 0001-01-01; real due
+// dates are never that early, so the year floor is the zero-date guard. The day is
+// taken in UTC because the backend migration reads the stored UTC timestamp's day
+// (R1 D9: canonical UNPADDED BYMONTHDAY; zero due -> plain FREQ=MONTHLY).
+function legacyDueDay(dueDate?: string): number | null {
+	if (!dueDate) return null
+	const parsed = new Date(dueDate)
+	if (Number.isNaN(parsed.getTime()) || parsed.getUTCFullYear() < 1970) return null
+	return parsed.getUTCDate()
+}
+
+// Migrate-on-edit conversion (R4 section 4): the rule an existing task's legacy
+// recurrence fields map to, or '' when the task carries no recurrence. Mirrors the
+// server backfill migration (pkg/migration 20261214234916): mode 1 anchors on the
+// stored due day with RFC skip semantics (R1 D1 ruling: BYMONTHDAY, unpadded),
+// modes 0/2 use the interval mapping. An already-set rule always wins (dual-write
+// shape: the rule supersedes the legacy fields).
+export function legacyTaskToRule(task: {repeat_after?: number, repeat_mode?: number, repeat_rule?: string, due_date?: string}): string {
+	const existing = (task.repeat_rule ?? '').trim()
+	if (existing !== '') return existing
+	if (task.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH) {
+		const day = legacyDueDay(task.due_date)
+		return day === null ? 'FREQ=MONTHLY' : `FREQ=MONTHLY;BYMONTHDAY=${day}`
+	}
+	return legacyIntervalToRule(task.repeat_after ?? 0)
+}
+
+const QUICK_ADD_FREQUENCIES: Record<string, string> = {
+	seconds: 'SECONDLY',
+	minutes: 'MINUTELY',
+	hours: 'HOURLY',
+	days: 'DAILY',
+	weeks: 'WEEKLY',
+	months: 'MONTHLY',
+	years: 'YEARLY',
+}
+
+// Quick-add {amount, type} -> RRULE mapper (R4 section 5): the magic-prefix surface
+// writes repeat_rule directly instead of the legacy repeat_after seconds, so quick-add
+// and the editor share one recurrence concept. Monthly maps to FREQ=MONTHLY with no
+// repeat_mode=1 ("Monthly disappears" as an anchor; the rule carries the semantics).
+// The parser only produces hours..years (plus the collapsed biennially/semiannually
+// amounts); the seconds/minutes entries keep the mapping total for hand-built input.
+export function repeatsToRule(repeats: IRepeatAfter | null | undefined): string {
+	if (!repeats || !Number.isFinite(repeats.amount) || repeats.amount <= 0) return ''
+	const freq = QUICK_ADD_FREQUENCIES[repeats.type]
+	if (freq === undefined) return ''
+	return repeats.amount === 1 ? `FREQ=${freq}` : `FREQ=${freq};INTERVAL=${repeats.amount}`
 }

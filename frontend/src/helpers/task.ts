@@ -1,9 +1,10 @@
 import type {Bucket, ProjectView, Task, TaskReminder, User} from '@/client/generated'
-import {REPEAT_TYPES, type IRepeatAfter} from '@/types/IRepeatAfter'
+import {type IRepeatAfter} from '@/types/IRepeatAfter'
 import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
 import {REMINDER_PERIOD_RELATIVE_TO_TYPES} from '@/types/IReminderPeriodRelativeTo'
 import {secondsToPeriod, periodToSeconds} from '@/helpers/time/period'
 import {getDateWithTime} from '@/helpers/time/getDateWithTime'
+import {repeatsToRule} from '@/helpers/repeatRule'
 import {cleanupItemText, PREFIXES, type ParsedTaskText, type PrefixMode} from '@/modules/quickAddMagic'
 
 export function createTaskDraft(data: Partial<Task> = {}) {
@@ -180,10 +181,15 @@ export function buildQuickAddTask(
 		due_date: dueDate,
 		priority: parsed.priority ?? 0,
 		assignees: assignees.map(({match: _match, ...user}) => user),
-		repeat_after: repeatAfterToSeconds(parsed.repeats),
-		repeat_mode: parsed.repeats?.type === REPEAT_TYPES.Months && parsed.repeats.amount === 1
-			? TASK_REPEAT_MODES.REPEAT_MODE_MONTH
-			: TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT,
+		// RRULE-first (R4 section 5): quick-add writes repeat_rule directly instead of
+		// the legacy repeat_after seconds, so both creation surfaces share one
+		// recurrence concept. Monthly maps to FREQ=MONTHLY and no longer sets
+		// repeat_mode=1 - the rule carries the semantics ("Monthly disappears" as an
+		// anchor). Sub-daily quick-add (hourly) is safe: the R5.1 validator lift allows
+		// all seven RFC frequencies server-side.
+		repeat_rule: repeatsToRule(parsed.repeats),
+		repeat_after: 0,
+		repeat_mode: TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT,
 		reminders: buildDefaultRemindersForQuickAdd(defaults, dueDate),
 	})
 }

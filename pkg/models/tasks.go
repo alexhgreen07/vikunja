@@ -142,11 +142,11 @@ type Task struct {
 	// An array of reminders that are associated with this task.
 	Reminders []*TaskReminder `xorm:"-" json:"reminders"`
 	// An amount in seconds this task repeats itself. If this is set, when marking the task as done, it will mark itself as "undone" and then increase all remindes and the due date by its amount.
-	RepeatAfter int64 `xorm:"bigint INDEX null" json:"repeat_after" valid:"range(0|9223372036854775807)" doc:"The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount."`
+	RepeatAfter int64 `xorm:"bigint INDEX null" json:"repeat_after" valid:"range(0|9223372036854775807)" doc:"[Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount."`
 	// Can have three possible values which will trigger when the task is marked as done: 0 = repeats after the amount specified in repeat_after, 1 = repeats all dates each months (ignoring repeat_after), 3 = repeats from the current date rather than the last set date.
-	RepeatMode TaskRepeatMode `xorm:"not null default 0" json:"repeat_mode" doc:"How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date."`
+	RepeatMode TaskRepeatMode `xorm:"not null default 0" json:"repeat_mode" doc:"[Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date."`
 	// The RRULE value defining when this repeating task re-opens after being marked done. Validated and stored in canonical form; empty means the legacy repeat_after/repeat_mode fields are used.
-	RepeatRule string `xorm:"TEXT null" json:"repeat_rule" doc:"RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set."`
+	RepeatRule string `xorm:"TEXT null" json:"repeat_rule" doc:"Preferred recurrence field. RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set."`
 	// The task priority. Can be anything you want, it is possible to sort by this later.
 	Priority int64 `xorm:"bigint null" json:"priority"`
 	// When this task starts.

@@ -173,10 +173,11 @@ describe('task domain helpers', () => {
 			priority: 0,
 			repeat_after: 0,
 			repeat_mode: 0,
+			repeat_rule: '',
 			labels: [],
 		})
 	})
-	it('marks monthly repeats with the month repeat mode instead of an interval', () => {
+	it('writes monthly quick-add repeats as FREQ=MONTHLY instead of the month repeat mode', () => {
 		const parsed = parseTaskText('Task every month', PrefixMode.Default)
 		const task = buildQuickAddTask(
 			parsed,
@@ -185,8 +186,29 @@ describe('task domain helpers', () => {
 			[],
 		)
 		expect(task.title).toBe('Task')
-		expect(task.repeat_mode).toBe(TASK_REPEAT_MODES.REPEAT_MODE_MONTH)
+		// RRULE-first (R4 section 5): quick-add writes repeat_rule directly; Monthly
+		// no longer sets repeat_mode=1, the rule carries the semantics.
+		expect(task.repeat_rule).toBe('FREQ=MONTHLY')
+		expect(task.repeat_mode).toBe(TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT)
 		expect(task.repeat_after).toBe(0)
+	})
+	it('maps quick-add repeat amounts and types onto canonical rules', () => {
+		const ruleOf = (text: string) => buildQuickAddTask(
+			parseTaskText(text, PrefixMode.Default),
+			{title: text, project_id: 1},
+			PREFIXES[PrefixMode.Default],
+			[],
+		).repeat_rule
+		expect(ruleOf('Task daily')).toBe('FREQ=DAILY')
+		expect(ruleOf('Task every 3 days')).toBe('FREQ=DAILY;INTERVAL=3')
+		expect(ruleOf('Task every week')).toBe('FREQ=WEEKLY')
+		expect(ruleOf('Task every 2 weeks')).toBe('FREQ=WEEKLY;INTERVAL=2')
+		// Sub-daily quick-add is safe: the R5.1 validator lift allows all seven
+		// RFC frequencies server-side.
+		expect(ruleOf('Task hourly')).toBe('FREQ=HOURLY')
+		expect(ruleOf('Task every 6 months')).toBe('FREQ=MONTHLY;INTERVAL=6')
+		expect(ruleOf('Task every 2 years')).toBe('FREQ=YEARLY;INTERVAL=2')
+		expect(ruleOf('Task')).toBe('')
 	})
 	describe('repeating quick add without a date', () => {
 		afterEach(() => {

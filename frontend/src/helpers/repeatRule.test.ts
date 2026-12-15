@@ -1,12 +1,17 @@
 import {describe, it, expect} from 'vitest'
 
+import type {IRepeatAfter} from '@/types/IRepeatAfter'
+
 import {
 	buildPresetRule,
 	humanizeRepeatRule,
 	isRepeatingTask,
+	legacyIntervalToRule,
+	legacyTaskToRule,
 	matchPreset,
 	quickRuleCheck,
 	repeatTooltipContent,
+	repeatsToRule,
 	stripRulePrefix,
 	type RepeatPreset,
 	type RepeatRuleTranslator,
@@ -39,6 +44,13 @@ describe('humanizeRepeatRule', () => {
 		['FREQ=MONTHLY', 'Every month'],
 		['FREQ=MONTHLY;INTERVAL=6', 'Every 6 months'],
 		['FREQ=YEARLY', 'Every year'],
+		['FREQ=HOURLY', 'Every hour'],
+		['FREQ=HOURLY;INTERVAL=1', 'Every hour'],
+		['FREQ=HOURLY;INTERVAL=2', 'Every 2 hours'],
+		['FREQ=MINUTELY', 'Every minute'],
+		['FREQ=MINUTELY;INTERVAL=30', 'Every 30 minutes'],
+		['FREQ=SECONDLY', 'Every second'],
+		['FREQ=SECONDLY;INTERVAL=90', 'Every 90 seconds'],
 		['FREQ=MONTHLY;BYMONTHDAY=1', 'Every month on the 1st'],
 		['FREQ=MONTHLY;BYMONTHDAY=2', 'Every month on the 2nd'],
 		['FREQ=MONTHLY;BYMONTHDAY=3', 'Every month on the 3rd'],
@@ -75,6 +87,12 @@ describe('humanizeRepeatRule', () => {
 		expect(humanizeRepeatRule('FREQ=DAILY;UNTIL=20270102')).toBe('Every day, until January 2, 2027')
 	})
 
+	it('phrases sub-daily COUNT/UNTIL suffixes with the shared tail', () => {
+		expect(humanizeRepeatRule('FREQ=HOURLY;COUNT=3')).toBe('Every hour, 3 times')
+		expect(humanizeRepeatRule('FREQ=MINUTELY;UNTIL=20270102T000000Z')).toBe('Every minute, until January 2, 2027')
+		expect(humanizeRepeatRule('FREQ=SECONDLY;INTERVAL=90;COUNT=2')).toBe('Every 90 seconds, 2 times')
+	})
+
 	it('phrases the first/last BYSETPOS shape best-effort', () => {
 		expect(humanizeRepeatRule('FREQ=MONTHLY;BYSETPOS=-1;BYDAY=FR')).toBe('Every month on the last Friday')
 		expect(humanizeRepeatRule('FREQ=MONTHLY;BYSETPOS=1;BYDAY=MO')).toBe('Every month on the first Monday')
@@ -88,6 +106,8 @@ describe('humanizeRepeatRule', () => {
 	it.each([
 		['FREQ=DAILY;BYHOUR=8,12', 'unphrasable BYHOUR'],
 		['FREQ=YEARLY;BYEASTER=366', 'unphrasable BYEASTER'],
+		['FREQ=HOURLY;BYHOUR=9', 'BY part under sub-daily FREQ'],
+		['FREQ=SECONDLY;BYMINUTE=15', 'BY part under sub-daily FREQ'],
 		['FREQ=MONTHLY;BYMONTHDAY=1;BYDAY=MO', 'BYMONTHDAY+BYDAY combo'],
 		['FREQ=YEARLY;BYMONTH=3;BYDAY=-1SU', 'YEARLY month+weekday combo'],
 		['FREQ=WEEKLY;BYDAY=MO,+2TU', 'mixed plain+ordinal BYDAY'],
@@ -127,6 +147,11 @@ describe('matchPreset', () => {
 		['FREQ=MONTHLY;INTERVAL=3', {preset: 'quarterly'}],
 		['FREQ=MONTHLY;INTERVAL=6', {preset: 'semiannual'}],
 		['FREQ=YEARLY', {preset: 'yearly'}],
+		['FREQ=HOURLY', {preset: 'hourly', interval: 1}],
+		['FREQ=HOURLY;INTERVAL=1', {preset: 'hourly', interval: 1}],
+		['FREQ=HOURLY;INTERVAL=3', {preset: 'hourly', interval: 3}],
+		['FREQ=MINUTELY', {preset: 'minutely', interval: 1}],
+		['FREQ=MINUTELY;INTERVAL=30', {preset: 'minutely', interval: 30}],
 	])('matches %s', (rule, want) => {
 		expect(matchPreset(rule)).toEqual(want)
 	})
@@ -141,6 +166,11 @@ describe('matchPreset', () => {
 		['FREQ=MONTHLY;BYMONTHDAY=45', 'server-rejected day stays advanced'],
 		['FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29', 'anniversary rules stay advanced'],
 		['FREQ=WEEKLY;WKST=SU;BYDAY=MO', 'BYDAY under WKST stays advanced'],
+		// SECONDLY has no dropdown preset (R4: advanced escape hatch + migrated
+		// sub-minute display); it must land in the advanced input, not a preset.
+		['FREQ=SECONDLY', 'sub-minute rules have no preset'],
+		['FREQ=SECONDLY;INTERVAL=90', 'migrated sub-minute shape stays advanced'],
+		['FREQ=HOURLY;BYHOUR=9', 'BY part under sub-daily stays advanced'],
 	])('maps %s to advanced (%s)', (rule, _name) => {
 		expect(matchPreset(rule)).toEqual({preset: 'advanced'})
 	})
@@ -161,6 +191,11 @@ describe('buildPresetRule', () => {
 			['monthDay', {day: 15}, 'FREQ=MONTHLY;BYMONTHDAY=15'],
 			['monthDay', {day: 'last'}, 'FREQ=MONTHLY;BYMONTHDAY=-1'],
 			['months', {interval: 4}, 'FREQ=MONTHLY;INTERVAL=4'],
+			['hourly', {}, 'FREQ=HOURLY'],
+			['hourly', {interval: 1}, 'FREQ=HOURLY'],
+			['hourly', {interval: 3}, 'FREQ=HOURLY;INTERVAL=3'],
+			['minutely', {}, 'FREQ=MINUTELY'],
+			['minutely', {interval: 30}, 'FREQ=MINUTELY;INTERVAL=30'],
 			['quarterly', {}, 'FREQ=MONTHLY;INTERVAL=3'],
 			['semiannual', {}, 'FREQ=MONTHLY;INTERVAL=6'],
 			['yearly', {}, 'FREQ=YEARLY'],
@@ -183,6 +218,12 @@ describe('buildPresetRule', () => {
 		expect(buildPresetRule('monthDay', {day: 0})).toBe('FREQ=MONTHLY;BYMONTHDAY=1')
 		expect(buildPresetRule('monthDay', {day: 45})).toBe('FREQ=MONTHLY;BYMONTHDAY=31')
 		expect(buildPresetRule('monthDay', {day: Number.NaN})).toBe('FREQ=MONTHLY;BYMONTHDAY=1')
+		// Sub-daily intervals start at 1 (the bare FREQ form), not 2.
+		expect(buildPresetRule('hourly', {interval: 0})).toBe('FREQ=HOURLY')
+		expect(buildPresetRule('hourly', {interval: 1})).toBe('FREQ=HOURLY')
+		expect(buildPresetRule('hourly', {interval: 150})).toBe('FREQ=HOURLY;INTERVAL=99')
+		expect(buildPresetRule('hourly', {interval: Number.NaN})).toBe('FREQ=HOURLY')
+		expect(buildPresetRule('minutely', {interval: -3})).toBe('FREQ=MINUTELY')
 	})
 
 	it('builds nothing for none/advanced', () => {
@@ -199,6 +240,10 @@ describe('quickRuleCheck', () => {
 		'FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29',
 		'RRULE:FREQ=DAILY',
 		'  FREQ=DAILY  ',
+		// R2 sub-daily lift: the advanced input accepts the full RFC frequency set.
+		'FREQ=HOURLY',
+		'FREQ=MINUTELY;INTERVAL=2',
+		'FREQ=SECONDLY;INTERVAL=90',
 	])('accepts %s', rule => {
 		expect(quickRuleCheck(rule)).toBeNull()
 	})
@@ -206,8 +251,6 @@ describe('quickRuleCheck', () => {
 	it.each([
 		['', 'empty'],
 		['   ', 'empty'],
-		['FREQ=HOURLY', 'not supported'],
-		['FREQ=MINUTELY;INTERVAL=2', 'not supported'],
 		['FREQ=BIWEEKLY', 'not supported'],
 		['FREQ=DAILYX', 'not supported'],
 		['INTERVAL=2', 'must start with FREQ='],
@@ -227,6 +270,110 @@ describe('stripRulePrefix', () => {
 		expect(stripRulePrefix('RRULE:FREQ=DAILY')).toBe('FREQ=DAILY')
 		expect(stripRulePrefix(' rrule:FREQ=DAILY ')).toBe('FREQ=DAILY')
 		expect(stripRulePrefix('FREQ=DAILY')).toBe('FREQ=DAILY')
+	})
+})
+
+// The backend pkg/recurrence.LegacyIntervalToRRule port (R5.1) + the repeat_rule
+// backfill migration mapping: these strings must stay byte-identical to the server
+// side so export == import == migrate-on-edit (R4 section 4 fixed point).
+describe('legacyIntervalToRule', () => {
+	// The backend mapping always emits the INTERVAL part (byte-identical contract
+	// with pkg/recurrence.LegacyIntervalToRRule), including INTERVAL=1.
+	it.each([
+		[86400, 'FREQ=DAILY;INTERVAL=1'],
+		[172800, 'FREQ=DAILY;INTERVAL=2'],
+		[604800, 'FREQ=WEEKLY;INTERVAL=1'],
+		[1209600, 'FREQ=WEEKLY;INTERVAL=2'],
+		[3600, 'FREQ=HOURLY;INTERVAL=1'],
+		[90000, 'FREQ=HOURLY;INTERVAL=25'],
+		[1800, 'FREQ=MINUTELY;INTERVAL=30'],
+		[60, 'FREQ=MINUTELY;INTERVAL=1'],
+		[90, 'FREQ=SECONDLY;INTERVAL=90'],
+		[1, 'FREQ=SECONDLY;INTERVAL=1'],
+		// 10-year legacy cap: 3650 days exactly -> the DAILY rung wins over SECONDLY.
+		[315360000, 'FREQ=DAILY;INTERVAL=3650'],
+	])('maps %i seconds', (seconds, want) => {
+		expect(legacyIntervalToRule(seconds)).toBe(want)
+	})
+
+	it('maps non-positive and non-finite intervals to the empty string', () => {
+		expect(legacyIntervalToRule(0)).toBe('')
+		expect(legacyIntervalToRule(-5)).toBe('')
+		expect(legacyIntervalToRule(Number.NaN)).toBe('')
+	})
+
+	it('every mapped rule phrases and re-parses (canonical fixed point)', () => {
+		for (const seconds of [60, 90, 3600, 90000, 86400, 604800, 315360000]) {
+			const rule = legacyIntervalToRule(seconds)
+			expect(rule).not.toBe('')
+			expect(humanizeRepeatRule(rule)).not.toBe(rule)
+			expect(matchPreset(rule)?.preset ?? 'advanced').toBeTruthy()
+		}
+	})
+})
+
+describe('legacyTaskToRule', () => {
+	it('converts mode 0/2 intervals through the shared mapping', () => {
+		expect(legacyTaskToRule({repeat_after: 86400, repeat_mode: 0, repeat_rule: ''})).toBe('FREQ=DAILY;INTERVAL=1')
+		expect(legacyTaskToRule({repeat_after: 3600, repeat_mode: 2, repeat_rule: ''})).toBe('FREQ=HOURLY;INTERVAL=1')
+		expect(legacyTaskToRule({repeat_after: 90, repeat_mode: 0, repeat_rule: ''})).toBe('FREQ=SECONDLY;INTERVAL=90')
+	})
+
+	it('anchors mode 1 on the stored due day with skip semantics (R1 D1/D9)', () => {
+		expect(legacyTaskToRule({repeat_after: 0, repeat_mode: 1, repeat_rule: '', due_date: '2026-01-31T00:00:00Z'})).toBe('FREQ=MONTHLY;BYMONTHDAY=31')
+		expect(legacyTaskToRule({repeat_after: 0, repeat_mode: 1, repeat_rule: '', due_date: '2026-03-05T14:30:00Z'})).toBe('FREQ=MONTHLY;BYMONTHDAY=5')
+		// Canonical UNPADDED form (the migration writes the same string).
+		expect(legacyTaskToRule({repeat_after: 0, repeat_mode: 1, repeat_rule: '', due_date: '2026-03-05T14:30:00Z'})).toBe('FREQ=MONTHLY;BYMONTHDAY=5')
+	})
+
+	it('maps zero/missing due dates and mode 1 to plain FREQ=MONTHLY', () => {
+		expect(legacyTaskToRule({repeat_after: 0, repeat_mode: 1, repeat_rule: '', due_date: ''})).toBe('FREQ=MONTHLY')
+		expect(legacyTaskToRule({repeat_after: 0, repeat_mode: 1, repeat_rule: ''})).toBe('FREQ=MONTHLY')
+		// The API serializes the Go zero time as 0001-01-01.
+		expect(legacyTaskToRule({repeat_after: 0, repeat_mode: 1, repeat_rule: '', due_date: '0001-01-01T00:00:00Z'})).toBe('FREQ=MONTHLY')
+	})
+
+	it('lets an existing rule win (dual-write shape) and reports no recurrence', () => {
+		expect(legacyTaskToRule({repeat_after: 86400, repeat_mode: 1, repeat_rule: 'FREQ=HOURLY;INTERVAL=2'})).toBe('FREQ=HOURLY;INTERVAL=2')
+		expect(legacyTaskToRule({repeat_after: 0, repeat_mode: 0, repeat_rule: ''})).toBe('')
+		expect(legacyTaskToRule({})).toBe('')
+	})
+})
+
+describe('repeatsToRule', () => {
+	// Explicitly typed so the table's type fields stay IRepeatType literals.
+	const quickAddCases: Array<[IRepeatAfter, string]> = [
+		[{type: 'hours', amount: 1}, 'FREQ=HOURLY'],
+		[{type: 'hours', amount: 3}, 'FREQ=HOURLY;INTERVAL=3'],
+		[{type: 'minutes', amount: 30}, 'FREQ=MINUTELY;INTERVAL=30'],
+		[{type: 'days', amount: 1}, 'FREQ=DAILY'],
+		[{type: 'days', amount: 2}, 'FREQ=DAILY;INTERVAL=2'],
+		[{type: 'weeks', amount: 1}, 'FREQ=WEEKLY'],
+		[{type: 'weeks', amount: 2}, 'FREQ=WEEKLY;INTERVAL=2'],
+		// Monthly maps to FREQ=MONTHLY with no repeat_mode=1 (R4 section 5).
+		[{type: 'months', amount: 1}, 'FREQ=MONTHLY'],
+		[{type: 'months', amount: 6}, 'FREQ=MONTHLY;INTERVAL=6'],
+		[{type: 'years', amount: 1}, 'FREQ=YEARLY'],
+		[{type: 'years', amount: 2}, 'FREQ=YEARLY;INTERVAL=2'],
+		[{type: 'seconds', amount: 90}, 'FREQ=SECONDLY;INTERVAL=90'],
+	]
+	it.each(quickAddCases)('maps %j', (repeats, want) => {
+		expect(repeatsToRule(repeats)).toBe(want)
+	})
+
+	it('maps missing or empty repeats to the empty string', () => {
+		expect(repeatsToRule(null)).toBe('')
+		expect(repeatsToRule(undefined)).toBe('')
+		expect(repeatsToRule({type: 'days', amount: 0})).toBe('')
+		expect(repeatsToRule({type: 'days', amount: -2})).toBe('')
+	})
+
+	it('emits rules the server validator accepts (round trip through matchPreset)', () => {
+		for (const repeats of [{type: 'hours', amount: 1}, {type: 'days', amount: 2}, {type: 'months', amount: 6}, {type: 'years', amount: 1}] as const) {
+			const rule = repeatsToRule(repeats)
+			expect(quickRuleCheck(rule)).toBeNull()
+			expect(matchPreset(rule)).toBeTruthy()
+		}
 	})
 })
 
