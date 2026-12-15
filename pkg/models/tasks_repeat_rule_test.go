@@ -31,158 +31,61 @@ import (
 func TestTask_RepeatRule(t *testing.T) {
 	u := &user.User{ID: 1, Username: "user1"}
 
-	t.Run("create accepts a valid rule and stores it normalized", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-		s := db.NewSession()
-		defer s.Close()
-
-		task := &Task{
-			Title:      "quarterly review",
-			ProjectID:  1,
-			RepeatRule: "FREQ=MONTHLY;BYDAY=2MO",
-		}
-		require.NoError(t, task.Create(s, u))
-		require.NoError(t, s.Commit())
-
-		got := &Task{ID: task.ID}
-		require.NoError(t, got.ReadOne(s, u))
-		assert.Equal(t, "FREQ=MONTHLY;BYDAY=+2MO", got.RepeatRule)
-	})
-
-	t.Run("create accepts a rule with repeat_mode 0", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-		s := db.NewSession()
-		defer s.Close()
-
-		task := &Task{
-			Title:      "anchored at due date",
-			ProjectID:  1,
-			RepeatRule: "FREQ=WEEKLY;BYDAY=MO",
-			RepeatMode: TaskRepeatModeDefault,
-		}
-		require.NoError(t, task.Create(s, u))
-		require.NoError(t, s.Commit())
-
-		got := &Task{ID: task.ID}
-		require.NoError(t, got.ReadOne(s, u))
-		assert.Equal(t, "FREQ=WEEKLY;BYDAY=MO", got.RepeatRule)
-	})
-
-	t.Run("create accepts a rule with repeat_mode 2", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-		s := db.NewSession()
-		defer s.Close()
-
-		task := &Task{
-			Title:      "anchored at now",
-			ProjectID:  1,
-			RepeatRule: "FREQ=WEEKLY;BYDAY=MO",
-			RepeatMode: TaskRepeatModeFromCurrentDate,
-		}
-		require.NoError(t, task.Create(s, u))
-		require.NoError(t, s.Commit())
-
-		got := &Task{ID: task.ID}
-		require.NoError(t, got.ReadOne(s, u))
-		assert.Equal(t, "FREQ=WEEKLY;BYDAY=MO", got.RepeatRule)
-	})
-
-	t.Run("create accepts repeat_mode 1 combined with a rule (migration dual-write shape)", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-		s := db.NewSession()
-		defer s.Close()
-
+	// createCases: the create/normalize/assert harness rows. wantRule is the
+	// stored canonical string; checkMode pins the stored repeat_mode; the two
+	// wantErr rows assert IsErrInvalidTaskRepeatRule at the model level.
+	createCases := []struct {
+		name      string
+		task      Task
+		wantRule  string
+		wantMode  TaskRepeatMode
+		checkMode bool
+		wantErr   bool
+	}{
+		// Bare BYDAY ordinals gain an explicit + sign on normalize.
+		{"create accepts a valid rule and stores it normalized", Task{Title: "quarterly review", ProjectID: 1, RepeatRule: "FREQ=MONTHLY;BYDAY=2MO"}, "FREQ=MONTHLY;BYDAY=+2MO", 0, false, false},
+		{"create accepts a rule with repeat_mode 0", Task{Title: "anchored at due date", ProjectID: 1, RepeatRule: "FREQ=WEEKLY;BYDAY=MO", RepeatMode: TaskRepeatModeDefault}, "FREQ=WEEKLY;BYDAY=MO", 0, false, false},
+		{"create accepts a rule with repeat_mode 2", Task{Title: "anchored at now", ProjectID: 1, RepeatRule: "FREQ=WEEKLY;BYDAY=MO", RepeatMode: TaskRepeatModeFromCurrentDate}, "FREQ=WEEKLY;BYDAY=MO", 0, false, false},
 		// R3 Fix A: the automatic migration dual-writes monthly tasks
-		// (repeat_mode 1 + repeat_rule); the combination must be legal so
-		// migrated tasks stay editable. The rule supersedes the legacy
-		// mode everywhere; the legacy fields remain the fallback should
-		// the rule ever be cleared.
-		task := &Task{
-			Title:      "migrated monthly",
-			ProjectID:  1,
-			RepeatRule: "FREQ=MONTHLY;BYMONTHDAY=15",
-			RepeatMode: TaskRepeatModeMonth,
-		}
-		require.NoError(t, task.Create(s, u))
-		require.NoError(t, s.Commit())
+		// (mode 1 + rule); the combination must be legal so migrated tasks
+		// stay editable. The rule supersedes the legacy mode everywhere.
+		{"create accepts repeat_mode 1 combined with a rule (migration dual-write shape)", Task{Title: "migrated monthly", ProjectID: 1, RepeatRule: "FREQ=MONTHLY;BYMONTHDAY=15", RepeatMode: TaskRepeatModeMonth}, "FREQ=MONTHLY;BYMONTHDAY=15", TaskRepeatModeMonth, true, false},
+		// R2 decision 1: SECONDLY makes every legacy repeat_after value expressible.
+		{"create accepts a sub-daily rule (validator lift)", Task{Title: "every 90 seconds", ProjectID: 1, RepeatRule: "FREQ=SECONDLY;INTERVAL=90"}, "FREQ=SECONDLY;INTERVAL=90", 0, false, false},
+		// Legacy tasks keep their repeat_after and stay rule-less.
+		{"create leaves legacy tasks on the empty rule", Task{Title: "legacy repeating", ProjectID: 1, RepeatAfter: 3600}, "", 0, false, false},
+		// RFC 5545 3.3.10 combination reject (parser-enforced, pinned at the
+		// model level too): BYMONTHDAY cannot combine with WEEKLY.
+		{"create rejects an invalid rule", Task{Title: "bad rule", ProjectID: 1, RepeatRule: "FREQ=WEEKLY;BYMONTHDAY=15"}, "", 0, false, true},
+		{"create rejects an oversized rule", Task{Title: "too long", ProjectID: 1, RepeatRule: strings.Repeat("FREQ=DAILY;", 100)}, "", 0, false, true},
+	}
+	for _, tt := range createCases {
+		t.Run(tt.name, func(t *testing.T) {
+			db.LoadAndAssertFixtures(t)
+			s := db.NewSession()
+			defer s.Close()
 
-		got := &Task{ID: task.ID}
-		require.NoError(t, got.ReadOne(s, u))
-		assert.Equal(t, "FREQ=MONTHLY;BYMONTHDAY=15", got.RepeatRule)
-		assert.Equal(t, TaskRepeatModeMonth, got.RepeatMode)
-	})
+			task := tt.task
+			err := task.Create(s, u)
+			if tt.wantErr {
+				require.Error(t, err)
+				assert.True(t, IsErrInvalidTaskRepeatRule(err))
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, s.Commit())
 
-	t.Run("create accepts a sub-daily rule (validator lift)", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-		s := db.NewSession()
-		defer s.Close()
-
-		// R2 decision 1: SECONDLY is what makes every legacy repeat_after
-		// value expressible; sub-daily rules must validate at the model
-		// level too.
-		task := &Task{
-			Title:      "every 90 seconds",
-			ProjectID:  1,
-			RepeatRule: "FREQ=SECONDLY;INTERVAL=90",
-		}
-		require.NoError(t, task.Create(s, u))
-		require.NoError(t, s.Commit())
-
-		got := &Task{ID: task.ID}
-		require.NoError(t, got.ReadOne(s, u))
-		assert.Equal(t, "FREQ=SECONDLY;INTERVAL=90", got.RepeatRule)
-	})
-
-	t.Run("create rejects an invalid rule", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-		s := db.NewSession()
-		defer s.Close()
-
-		// RFC 5545 3.3.10 combination reject (parser-enforced, pinned at
-		// the model level too): BYMONTHDAY cannot combine with WEEKLY.
-		task := &Task{
-			Title:      "bad rule",
-			ProjectID:  1,
-			RepeatRule: "FREQ=WEEKLY;BYMONTHDAY=15",
-		}
-		err := task.Create(s, u)
-		require.Error(t, err)
-		assert.True(t, IsErrInvalidTaskRepeatRule(err))
-	})
-
-	t.Run("create rejects an oversized rule", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-		s := db.NewSession()
-		defer s.Close()
-
-		task := &Task{
-			Title:      "too long",
-			ProjectID:  1,
-			RepeatRule: strings.Repeat("FREQ=DAILY;", 100),
-		}
-		err := task.Create(s, u)
-		require.Error(t, err)
-		assert.True(t, IsErrInvalidTaskRepeatRule(err))
-	})
-
-	t.Run("create leaves legacy tasks on the empty rule", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-		s := db.NewSession()
-		defer s.Close()
-
-		task := &Task{
-			Title:       "legacy repeating",
-			ProjectID:   1,
-			RepeatAfter: 3600,
-		}
-		require.NoError(t, task.Create(s, u))
-		require.NoError(t, s.Commit())
-
-		got := &Task{ID: task.ID}
-		require.NoError(t, got.ReadOne(s, u))
-		assert.Empty(t, got.RepeatRule)
-		assert.Equal(t, int64(3600), got.RepeatAfter)
-	})
+			got := &Task{ID: task.ID}
+			require.NoError(t, got.ReadOne(s, u))
+			assert.Equal(t, tt.wantRule, got.RepeatRule)
+			if tt.checkMode {
+				assert.Equal(t, tt.wantMode, got.RepeatMode)
+			}
+			if tt.task.RepeatAfter > 0 {
+				assert.Equal(t, int64(3600), got.RepeatAfter)
+			}
+		})
+	}
 
 	t.Run("update round-trips set, change and clear", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
@@ -232,10 +135,9 @@ func TestTask_RepeatRule(t *testing.T) {
 		s := db.NewSession()
 		defer s.Close()
 
-		// R3 Fix A: the combination is legal (the migration creates it);
-		// the update flow validates the merged state, so a title-only edit
-		// on a migrated monthly task must also pass - pinned by the
-		// explicit mode switch here.
+		// R3 Fix A: the combination is legal (the migration creates it); the
+		// update flow validates the merged state, pinned by the explicit mode
+		// switch here.
 		task := &Task{Title: "monthly with rule", ProjectID: 1, RepeatRule: "FREQ=MONTHLY;BYMONTHDAY=15"}
 		require.NoError(t, task.Create(s, u))
 		require.NoError(t, s.Commit())
@@ -252,45 +154,37 @@ func TestTask_RepeatRule(t *testing.T) {
 		assert.Equal(t, "FREQ=MONTHLY;BYMONTHDAY=15", got.RepeatRule)
 	})
 
-	t.Run("bulk update sets repeat_rule through the fields allowlist", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-		s := db.NewSession()
-		defer s.Close()
+	// bulkCases: the fields-allowlist rows (R3 Fix A: mode 1 + rule is a legal
+	// combination, so the bulk allowlist accepts both fields together).
+	bulkCases := []struct {
+		name      string
+		fields    []string
+		values    Task
+		wantRule  string
+		wantMode  TaskRepeatMode
+		checkMode bool
+	}{
+		{"bulk update sets repeat_rule through the fields allowlist", []string{"repeat_rule"}, Task{RepeatRule: "FREQ=WEEKLY;BYDAY=MO"}, "FREQ=WEEKLY;BYDAY=MO", 0, false},
+		{"bulk update sets repeat_mode together with repeat_rule", []string{"repeat_rule", "repeat_mode"}, Task{RepeatRule: "FREQ=MONTHLY;BYMONTHDAY=15", RepeatMode: TaskRepeatModeMonth}, "FREQ=MONTHLY;BYMONTHDAY=15", TaskRepeatModeMonth, true},
+	}
+	for _, tt := range bulkCases {
+		t.Run(tt.name, func(t *testing.T) {
+			db.LoadAndAssertFixtures(t)
+			s := db.NewSession()
+			defer s.Close()
 
-		bt := &BulkTask{
-			TaskIDs: []int64{1},
-			Fields:  []string{"repeat_rule"},
-			Values:  &Task{RepeatRule: "FREQ=WEEKLY;BYDAY=MO"},
-		}
-		require.NoError(t, bt.Update(s, u))
-		require.NoError(t, s.Commit())
+			bt := &BulkTask{TaskIDs: []int64{1}, Fields: tt.fields, Values: &tt.values}
+			require.NoError(t, bt.Update(s, u))
+			require.NoError(t, s.Commit())
 
-		got := &Task{ID: 1}
-		require.NoError(t, got.ReadOne(s, u))
-		assert.Equal(t, "FREQ=WEEKLY;BYDAY=MO", got.RepeatRule)
-	})
-
-	t.Run("bulk update sets repeat_mode together with repeat_rule", func(t *testing.T) {
-		db.LoadAndAssertFixtures(t)
-		s := db.NewSession()
-		defer s.Close()
-
-		// R3 Fix A: mode 1 + rule is a legal combination (the migration
-		// dual-write shape), so the bulk allowlist accepts both fields
-		// together.
-		bt := &BulkTask{
-			TaskIDs: []int64{1},
-			Fields:  []string{"repeat_rule", "repeat_mode"},
-			Values:  &Task{RepeatRule: "FREQ=MONTHLY;BYMONTHDAY=15", RepeatMode: TaskRepeatModeMonth},
-		}
-		require.NoError(t, bt.Update(s, u))
-		require.NoError(t, s.Commit())
-
-		got := &Task{ID: 1}
-		require.NoError(t, got.ReadOne(s, u))
-		assert.Equal(t, "FREQ=MONTHLY;BYMONTHDAY=15", got.RepeatRule)
-		assert.Equal(t, TaskRepeatModeMonth, got.RepeatMode)
-	})
+			got := &Task{ID: 1}
+			require.NoError(t, got.ReadOne(s, u))
+			assert.Equal(t, tt.wantRule, got.RepeatRule)
+			if tt.checkMode {
+				assert.Equal(t, tt.wantMode, got.RepeatMode)
+			}
+		})
+	}
 
 	t.Run("duplicate carries the rule over", func(t *testing.T) {
 		db.LoadAndAssertFixtures(t)
@@ -317,20 +211,16 @@ func TestTask_isRepeating_RepeatRule(t *testing.T) {
 }
 
 // TestUpdateDone_RepeatRule pins the completion wiring (P4, design 4.1):
-// updateDone selects the RRULE engine when repeat_rule is set, and the rule
-// supersedes the legacy interval fields. The engine itself is pinned by
-// pkg/recurrence/next_test.go; these tests pin anchor choice, catch-up,
-// exhaustion, delta-shifts, precedence and the defensive paths. Every
-// expectation is whole-day arithmetic relative to time.Now(), so the cases
-// hold at any wall-clock second.
+// updateDone selects the RRULE engine when repeat_rule is set; the rule
+// supersedes the legacy fields. The engine is pinned by pkg/recurrence;
+// these tests pin anchor choice, catch-up, exhaustion, delta-shifts,
+// precedence and the defensive paths (whole-second anchors, any wall clock).
 func TestUpdateDone_RepeatRule(t *testing.T) {
 	t.Run("mode 0 advances the due date per the rule, catching up over a stale due date", func(t *testing.T) {
-		// Due 48h ago with a daily rule: occurrences at -24h, now and +24h
-		// relative to the due date. The walk skips at-or-before now and
-		// lands on the first future one, +72h past the due date. The anchor
-		// is truncated to whole seconds: the engine truncates sub-second
-		// occurrence times (pinned by pkg/recurrence), so a fractioned
-		// anchor would put every exact expectation off by the fraction.
+		// Due 48h ago with a daily rule: the walk skips at-or-before now and
+		// lands on the first future one, +72h past the due date. Whole-second
+		// anchor: the engine truncates sub-second occurrences (pinned by
+		// pkg/recurrence), so a fractioned anchor would shift every expectation.
 		due := time.Now().Truncate(time.Second).Add(-48 * time.Hour)
 		oldTask := &Task{Done: false, RepeatRule: "FREQ=DAILY", DueDate: due}
 		newTask := &Task{Done: true, DueDate: due}
@@ -381,18 +271,16 @@ func TestUpdateDone_RepeatRule(t *testing.T) {
 		updateDone(oldTask, newTask)
 
 		assert.False(t, newTask.Done)
-		// Anchor = the helper's now; the first daily occurrence strictly
-		// after it is now + 24h on that wall clock. The test's now is a hair
-		// earlier, so allow a minute of slack on both sides.
+		// Anchor = the helper's now: first daily occurrence after it is
+		// now+24h; a minute of slack covers the helper-vs-test now difference.
 		assert.True(t, newTask.DueDate.After(before.Add(24*time.Hour-time.Minute)), "got %v", newTask.DueDate)
 		assert.True(t, newTask.DueDate.Before(before.Add(24*time.Hour+time.Minute)), "got %v", newTask.DueDate)
 	})
 
 	t.Run("an exhausted rule keeps the task done", func(t *testing.T) {
-		// Due 72h ago with three dailies (COUNT counts the DTSTART
-		// occurrence): the last one, due+48h, is still 24h in the past, so
-		// every occurrence is at or before now and the rule runs out.
-		// "The rule ran out, so the task is finally done."
+		// Due 72h ago with three dailies (COUNT counts the DTSTART occurrence):
+		// every occurrence is at or before now, the rule runs out - the task
+		// stays done, no date mutation.
 		due := time.Now().Truncate(time.Second).Add(-72 * time.Hour)
 		oldTask := &Task{Done: false, RepeatRule: "FREQ=DAILY;COUNT=3", DueDate: due}
 		newTask := &Task{Done: true, DueDate: due}
@@ -404,9 +292,8 @@ func TestUpdateDone_RepeatRule(t *testing.T) {
 	})
 
 	t.Run("the rule supersedes a leftover legacy interval", func(t *testing.T) {
-		// Design 3.2: repeat_after + rule is allowed but the rule wins for
-		// recurrence. A daily rule lands +72h out; the legacy 1h interval
-		// would land ~+49h out.
+		// Design 3.2: repeat_after + rule is allowed but the rule wins: the
+		// daily rule lands +72h out; the legacy 1h interval would land ~+49h.
 		due := time.Now().Truncate(time.Second).Add(-48 * time.Hour)
 		oldTask := &Task{Done: false, RepeatRule: "FREQ=DAILY", RepeatAfter: 3600, DueDate: due}
 		newTask := &Task{Done: true, DueDate: due}
@@ -429,10 +316,8 @@ func TestUpdateDone_RepeatRule(t *testing.T) {
 
 	t.Run("a due-date-less mode-0 rule task advances its travelling dates (Fix B)", func(t *testing.T) {
 		// Alex's prod shapes: mode 0, no due date, start_date set (the
-		// executor cycle clock). Completing minutes after the start must
-		// advance start_date exactly one full interval, strictly future -
-		// the legacy setTaskDatesDefault parity the tooling verification
-		// depends on (R3 Fix B, R1 D7 normal cycle).
+		// executor cycle clock). Completing minutes after the start advances
+		// start_date exactly one full interval, strictly future (R3 Fix B, R1 D7).
 		now := time.Now()
 		start := now.Add(-10 * time.Minute)
 		oldTask := &Task{
@@ -461,9 +346,8 @@ func TestUpdateDone_RepeatRule(t *testing.T) {
 
 	t.Run("a due-date-less mode-2 rule task re-anchors start absolutely (D7 refinement)", func(t *testing.T) {
 		// Legacy setTaskDatesFromCurrentDateRepeat no-due re-anchors start
-		// to now+interval absolutely; the plain delta shift would be off
-		// by (now - oldStart). Exact parity: start := next, end keeps its
-		// offset from start (R1 D7).
+		// to now+interval absolutely (exact parity: start := next, end keeps
+		// its offset from start; R1 D7).
 		start := time.Now().Add(-3 * 24 * time.Hour) // far past: mode 0 would delta-shift, mode 2 re-anchors
 		end := start.Add(2 * time.Hour)
 		oldTask := &Task{
