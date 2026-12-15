@@ -1,8 +1,6 @@
 import type {Bucket, ProjectView, Task, TaskReminder, User} from '@/client/generated'
-import {type IRepeatAfter} from '@/types/IRepeatAfter'
 import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
 import {REMINDER_PERIOD_RELATIVE_TO_TYPES} from '@/types/IReminderPeriodRelativeTo'
-import {secondsToPeriod, periodToSeconds} from '@/helpers/time/period'
 import {getDateWithTime} from '@/helpers/time/getDateWithTime'
 import {repeatsToRule} from '@/helpers/repeatRule'
 import {cleanupItemText, PREFIXES, type ParsedTaskText, type PrefixMode} from '@/modules/quickAddMagic'
@@ -61,17 +59,6 @@ export function parseTaskRef(ref: string): {project: string, index: number} | nu
 export function getHexColor(color?: string): string | undefined {
 	if (!color || color === '#') return undefined
 	return color.startsWith('#') ? color : `#${color}`
-}
-
-export function parseRepeatAfter(seconds = 0): IRepeatAfter {
-	const {unit, amount} = secondsToPeriod(seconds)
-	return {type: unit, amount}
-}
-
-// Nested related tasks are plain API objects, so repeat arrives as a parsed object, raw seconds, or not at all.
-export function repeatAfterToSeconds(repeat?: number | IRepeatAfter | null): number {
-	if (typeof repeat === 'number') return repeat
-	return repeat?.amount ? periodToSeconds(repeat.amount, repeat.type) : 0
 }
 
 export function mergeTask(task: Task, updated: Task): Task {
