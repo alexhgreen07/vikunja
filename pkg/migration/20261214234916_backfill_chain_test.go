@@ -34,47 +34,32 @@ import (
 
 // TestBackfillRepeatRule20261214234916_CompletionParityChain executes the R3
 // §4 verification lifecycle end to end (R5.3 step 1): every R1 legacy shape is
-// created through the model layer, the REAL backfill migration runs once over
-// the table, and each migrated task is then completed through the model layer
-// (the same Task.Update path the API uses for a full-object PATCH with
-// done=true) and compared against a never-migrated legacy twin completed under
-// the legacy engine - the §4.8 engine parity matrix one layer up from the
-// pure-engine grids, where the DB round trip and updateDone bookkeeping are
-// part of the contract.
-//
-// Per shape the test pins:
-//   - the migration wrote the expected rule (hardcoded, R1 §1 mapping),
-//   - completion re-opens the task at the next occurrence for multiple cycles,
-//   - rule-engine and legacy-engine trajectories agree (mode 0 and mode 2),
-//   - the registered mode-1 divergences hold exactly (month-end clamp-drift
-//     vs BYMONTHDAY skip, R1 register),
-//   - the operational rollback (§4.6 ii): clearing repeat_rule resumes legacy
-//     completion, byte-identical to the twin's trajectory,
-//   - the negative control: repeat_after=0 stays rule-less and simply done.
-//
-// Wall-clock robustness: every due anchor is computed from time.Now() and lies
-// in the future, so each completion advances exactly one occurrence (the
-// early-completion contract pinned by pkg/recurrence) and the expectations are
-// literal calendar arithmetic that hold whenever the suite runs. The one
-// now-anchored shape (mode 1 without a due date, delta-shift Fix B) compares
-// against the legacy twin within a 2-second completion-clock drift window.
-// Start/end/reminder delta-shift parity is pinned one layer down in
-// pkg/models (TestUpdateDone_RepeatRule); this matrix focuses on due/start.
+// created through the model layer, the REAL backfill migration runs once, and
+// each migrated task is completed through the model layer (the Task.Update
+// path the API uses for a full-object done PATCH) and compared against a
+// never-migrated legacy twin - the §4.8 engine parity matrix one layer up.
+// Per shape: the migration wrote the expected hardcoded rule (R1 §1),
+// completions re-open for multiple cycles, rule/legacy trajectories agree
+// (mode 0/2), the registered mode-1 divergences hold exactly (clamp-drift vs
+// BYMONTHDAY skip), the operational rollback (§4.6 ii) resumes legacy
+// completion byte-identically, and the negative control stays rule-less and
+// done. Wall-clock robustness: every anchor is future-anchored from time.Now()
+// (second-exact), so completions advance exactly one occurrence; the one
+// now-anchored shape (mode 1 no-due, Fix B) compares within a 2-second drift
+// window. Delta-shift parity lives one layer down in pkg/models
+// (TestUpdateDone_RepeatRule); this matrix focuses on due/start.
 func TestBackfillRepeatRule20261214234916_CompletionParityChain(t *testing.T) {
 	x, err := db.CreateTestEngine()
 	require.NoError(t, err)
-	// Module bootstrap the pkg/models TestMain provides: the keyvalue store
-	// (license/permission checks read through it) and a fake event dispatcher.
+	// Module bootstrap + table/fixture set mirroring the pkg/models TestMain
+	// (keyvalue store for permission checks, fake event dispatcher), so the
+	// model-layer create/complete paths see exactly the tables they expect.
 	keyvalue.InitStorage()
 	events.Fake()
-	// Sync the same table set the pkg/models TestMain ends up with:
-	// models + notifications + user + files tables.
 	tables := append(append([]interface{}{}, models.GetTables()...), notifications.GetTables()...)
 	tables = append(tables, user.GetTables()...)
 	tables = append(tables, files.GetTables()...)
 	require.NoError(t, x.Sync2(tables...))
-	// Same fixture table set as pkg/models SetupTests, so the model-layer
-	// create/complete paths see exactly the tables they expect.
 	require.NoError(t, db.InitTestFixtures(
 		"files",
 		"label_tasks",
@@ -121,13 +106,11 @@ func TestBackfillRepeatRule20261214234916_CompletionParityChain(t *testing.T) {
 	s := db.NewSession()
 	defer s.Close()
 
-	// Future anchors, second-exact UTC. A future anchor makes every
-	// completion advance exactly one occurrence, so the expected dates are
-	// plain arithmetic on the anchor.
+	// Future anchors, second-exact UTC: every completion advances exactly one
+	// occurrence, so the expected dates are plain arithmetic on the anchor.
 	anchor := time.Now().Truncate(time.Second).Add(72 * time.Hour)
 
-	// monthDay15: the 15th of the month 30+ days out (the 15th exists in
-	// every month, so +1 month never clamps).
+	// monthDay15: the 15th of the month 30+ days out (never clamps).
 	future := time.Now().AddDate(0, 0, 30).UTC()
 	anchor15 := time.Date(future.Year(), future.Month(), 15, 12, 0, 0, 0, time.UTC)
 	// monthDay31: the first 31st at least 25 days out.
@@ -163,8 +146,7 @@ func TestBackfillRepeatRule20261214234916_CompletionParityChain(t *testing.T) {
 		{title: "chain-negative-ra0", kind: "negative"},
 	}
 
-	// Phase 1: create the migrated tasks (legacy fields only, no rule)
-	// BEFORE the migration runs.
+	// Phase 1: create the migrated tasks (legacy fields only) BEFORE the migration.
 	migrated := map[string]int64{}
 	for _, sh := range shapes {
 		due, start := sh.due, sh.start
@@ -189,8 +171,7 @@ func TestBackfillRepeatRule20261214234916_CompletionParityChain(t *testing.T) {
 	require.NoError(t, migration.Migrate(x))
 
 	// complete marks the task done through the model layer (loaded bean +
-	// Done + Update = the API's full-object done PATCH) and returns the
-	// reloaded post-completion state.
+	// Done + Update = the API's full-object done PATCH) and returns the reloaded state.
 	complete := func(t *testing.T, taskID int64) *models.Task {
 		t.Helper()
 		task := &models.Task{ID: taskID}
@@ -220,8 +201,7 @@ func TestBackfillRepeatRule20261214234916_CompletionParityChain(t *testing.T) {
 			require.Equal(t, sh.wantRule, m.RepeatRule, "migration rule for %q", sh.title)
 
 			if sh.kind == "negative" {
-				// repeat_after=0, mode 0: not repeating - no rule, and
-				// completion simply closes the task with no date mutation.
+				// repeat_after=0, mode 0: not repeating - no rule, completion closes the task.
 				require.Empty(t, m.RepeatRule)
 				done := complete(t, mID)
 				assert.True(t, done.Done, "a non-repeating task stays done")
@@ -229,9 +209,8 @@ func TestBackfillRepeatRule20261214234916_CompletionParityChain(t *testing.T) {
 				return
 			}
 
-			// Legacy twin: created AFTER the migration ran, so it keeps the
-			// legacy fields rule-less and completes under the legacy engine
-			// exactly like a pre-migration (or rollled-back) task would.
+			// Legacy twin: created AFTER the migration, rule-less, completing
+			// under the legacy engine like a pre-migration task would.
 			twinDue, twinStart := sh.due, sh.start
 			if sh.kind == "interval" {
 				twinDue = anchor
@@ -250,8 +229,7 @@ func TestBackfillRepeatRule20261214234916_CompletionParityChain(t *testing.T) {
 
 			switch sh.kind {
 			case "interval":
-				// Mode 0, future anchor: every completion advances exactly
-				// one interval on BOTH engines - parity + literal values.
+				// Mode 0, future anchor: every completion advances exactly one interval on BOTH engines.
 				for cycle := 1; cycle <= 3; cycle++ {
 					mDone := complete(t, mID)
 					tDone := complete(t, twin.ID)
@@ -281,9 +259,8 @@ func TestBackfillRepeatRule20261214234916_CompletionParityChain(t *testing.T) {
 				}
 
 			case "mode2":
-				// Mode 2 re-anchors at the completion moment on both
-				// engines (R1 D7): minute of slack for the helper-vs-engine
-				// now difference, same pattern as pkg/models.
+				// Mode 2 re-anchors at the completion moment on both engines
+				// (R1 D7); minute of slack for the helper-vs-engine now difference.
 				for cycle := 1; cycle <= 2; cycle++ {
 					before := time.Now()
 					mDone := complete(t, mID)
@@ -298,8 +275,7 @@ func TestBackfillRepeatRule20261214234916_CompletionParityChain(t *testing.T) {
 				}
 
 			case "monthDay15":
-				// Monthly fixed day: +1 month per completion on both
-				// engines (the 15th never clamps) - parity + literals.
+				// Monthly fixed day: +1 month per completion on both engines (the 15th never clamps).
 				for cycle := 1; cycle <= 3; cycle++ {
 					mDone := complete(t, mID)
 					tDone := complete(t, twin.ID)
@@ -345,9 +321,9 @@ func TestBackfillRepeatRule20261214234916_CompletionParityChain(t *testing.T) {
 
 			case "monthNoDue":
 				// Mode 1 without a due date (the executor cycle-clock shape):
-				// the rule task delta-shifts start by next-now (Fix B), the
-				// legacy engine clamps start forward one month. Mid-month
-				// runs agree within the completion-clock drift window.
+				// the rule task delta-shifts start by next-now (Fix B), the legacy
+				// engine clamps start forward one month; mid-month runs agree
+				// within the completion-clock drift window.
 				if startNoDue.Day() >= 27 || time.Now().Day() >= 27 {
 					t.Skip("run date within 4 days of a month end: the MONTHLY no-BY clamp-vs-skip corner is not pinned here; parity is asserted for mid-month runs")
 				}

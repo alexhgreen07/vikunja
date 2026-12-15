@@ -17,7 +17,6 @@
 package migration
 
 import (
-	"fmt"
 	"os"
 	"testing"
 	"time"
@@ -29,11 +28,12 @@ import (
 
 // TestBackfillRepeatRule20261214234916_Scale10k measures the backfill at the
 // realistic scale R3 §4.5 asked R5.3 to size: a 10k-row seeded corpus on the
-// sandbox postgres, one migration run (timed), run-twice idempotency at scale
-// including the untouched-`updated` guarantee, and a scaled crash-resume
-// (half the rules cleared, re-run refills only those). The migration function
-// is invoked directly (the R5.1 test pattern), so the xorm_migrations record
-// state is irrelevant.
+// sandbox postgres, a timed migration run, and the `updated` fingerprint +
+// scaled crash-resume core. Per the S1 slim plan the env-gated shape checks
+// (per-shape spot rules, negative-control counts) are dropped here - the
+// portable corpus test re-asserts idempotency/crash-resume/completeness at
+// small scale on both dialects - and the full R5.3 evidence (1.57s timing,
+// spot rules, fingerprints) stays recorded in the R5.3 doc.
 //
 // Gated: VIKUNJA_MIGRATION_SCALE_DB=1 with VIKUNJA_TESTS_USE_CONFIG=1 against
 // the sandbox postgres (the corpus is built with postgres generate_series).
@@ -114,54 +114,11 @@ func TestBackfillRepeatRule20261214234916_Scale10k(t *testing.T) {
 	migration := backfill20261214234916(t)
 	start := time.Now()
 	require.NoError(t, migration.Migrate(x))
-	elapsed := time.Since(start)
-	t.Logf("10k-row backfill completed in %v", elapsed)
+	t.Logf("10k-row backfill completed in %v", time.Since(start))
 
-	// Every eligible row carries a rule; negatives stay rule-less.
-	var missingRow struct{ Total int64 }
-	_, err = x.SQL(`
-		SELECT count(*) AS total FROM tasks
-		WHERE title LIKE 'SCALE-%' AND (repeat_mode = 1 OR repeat_after > 0)
-		  AND (repeat_rule IS NULL OR repeat_rule = '')`).Get(&missingRow)
-	require.NoError(t, err)
-	require.Zero(t, missingRow.Total, "eligible rows left without a rule")
-
-	var negRow struct{ Total int64 }
-	_, err = x.SQL(`
-		SELECT count(*) AS total FROM tasks WHERE title LIKE 'SCALE-neg-%' AND repeat_rule IS NOT NULL AND repeat_rule != ''`).Get(&negRow)
-	require.NoError(t, err)
-	require.Zero(t, negRow.Total, "negative controls must stay rule-less")
-
-	// Spot-check the exact rule per shape (independent of the mapping code).
-	// The interval array is (86400, 604800, 7200, 1800, 90) indexed by
-	// 1 + g%5, so g%5 == 0 -> DAILY;1, 1 -> WEEKLY;1, 2 -> HOURLY;2,
-	// 3 -> MINUTELY;30, 4 -> SECONDLY;90.
-	spotChecks := map[string]string{
-		"SCALE-m0-5": "FREQ=DAILY;INTERVAL=1",
-		"SCALE-m0-6": "FREQ=WEEKLY;INTERVAL=1",
-		"SCALE-m0-7": "FREQ=HOURLY;INTERVAL=2",
-		"SCALE-m0-8": "FREQ=MINUTELY;INTERVAL=30",
-		"SCALE-m0-4": "FREQ=SECONDLY;INTERVAL=90",
-		"SCALE-m0-9": "FREQ=SECONDLY;INTERVAL=90",
-	}
-	for title, want := range spotChecks {
-		var row struct{ Rule string }
-		found, err := x.SQL("SELECT repeat_rule AS rule FROM tasks WHERE title = ?", title).Get(&row)
-		require.NoError(t, err, "row %q missing", title)
-		require.True(t, found, "row %q missing", title)
-		require.Equal(t, want, row.Rule, "rule for %q", title)
-	}
-	// mode-1 spot checks: due day = (g % 28) + 1 -> canonical unpadded BYMONTHDAY.
-	for g, wantDay := range map[int]int{1: 2, 28: 1, 100: 17, 999: 20} {
-		title := fmt.Sprintf("SCALE-m1-%d", g)
-		var row struct{ Rule string }
-		found, err := x.SQL("SELECT repeat_rule AS rule FROM tasks WHERE title = ?", title).Get(&row)
-		require.NoError(t, err)
-		require.True(t, found)
-		require.Equal(t, fmt.Sprintf("FREQ=MONTHLY;BYMONTHDAY=%d", wantDay), row.Rule, "rule for %q", title)
-	}
-
-	// Run 2: idempotency at scale - nothing changes, `updated` untouched.
+	// Run 2: idempotency at scale - nothing changes, `updated` untouched. The
+	// 9000-rule count also pins run-1 completeness and rule-less negatives
+	// (10000 seeded - 1000 negative controls).
 	require.NoError(t, migration.Migrate(x))
 	var rulesRow struct{ Total int64 }
 	_, err = x.SQL("SELECT count(*) AS total FROM tasks WHERE title LIKE 'SCALE-%' AND repeat_rule IS NOT NULL AND repeat_rule != ''").Get(&rulesRow)

@@ -119,11 +119,27 @@ var backfillCorpus20261214234916 = []struct {
 	{tasksBackfillFixture20261214234916{ID: 34, Title: "prod-3275-daily", ProjectID: 1, RepeatAfter: 86400, StartDate: time.Date(2026, 12, 15, 11, 30, 0, 0, time.UTC)}, "FREQ=DAILY;INTERVAL=1"},
 }
 
+// assertBackfillPreservation20261214234916 pins the R3 §4.3 byte-level
+// contract shared by the portable and seeded runs: ID matches and every
+// column except repeat_rule is byte-identical.
+func assertBackfillPreservation20261214234916(t *testing.T, b, a tasksBackfillFixture20261214234916) {
+	t.Helper()
+	require.Equal(t, b.ID, a.ID)
+	require.Equal(t, b.Title, a.Title)
+	require.Equal(t, b.ProjectID, a.ProjectID)
+	require.Equal(t, b.Done, a.Done)
+	require.True(t, b.DueDate.Equal(a.DueDate), "due_date changed on %d", b.ID)
+	require.True(t, b.StartDate.Equal(a.StartDate), "start_date changed on %d", b.ID)
+	require.True(t, b.EndDate.Equal(a.EndDate), "end_date changed on %d", b.ID)
+	require.Equal(t, b.RepeatAfter, a.RepeatAfter, "repeat_after changed on %d", b.ID)
+	require.Equal(t, b.RepeatMode, a.RepeatMode, "repeat_mode changed on %d", b.ID)
+	require.True(t, b.Updated.Equal(a.Updated), "updated bumped on %d", b.ID)
+}
+
 // TestBackfillRepeatRule20261214234916 runs the full R3 §4 verification
 // contract on a portable fixture corpus (sqlite by default, postgres via
 // VIKUNJA_TESTS_USE_CONFIG=1): fresh-DB no-op, every legacy shape, byte-
-// level column preservation, run-twice idempotency, crash-resume, and the
-// no-op rollback path.
+// level column preservation, run-twice idempotency, crash-resume, no-op rollback.
 func TestBackfillRepeatRule20261214234916(t *testing.T) {
 	x, err := db.CreateTestEngine()
 	require.NoError(t, err)
@@ -160,24 +176,12 @@ func TestBackfillRepeatRule20261214234916(t *testing.T) {
 	after := snapshotBackfill20261214234916(t, x)
 	require.Len(t, after, len(seed), "row count must not change")
 
-	// Per-row expectations + byte-level preservation of every other
-	// column (R3 §4.3): only repeat_rule may change, and only on rows the
-	// predicate selects without an existing rule.
+	// Per-row expectations + byte-level preservation (R3 §4.3): only
+	// repeat_rule may change, and only on rows the predicate selects.
 	for i, tt := range backfillCorpus20261214234916 {
 		b, a := before[i], after[i]
-		require.Equal(t, tt.row.ID, a.ID)
+		assertBackfillPreservation20261214234916(t, b, a)
 		require.Equal(t, tt.want, a.RepeatRule, "task %q (id %d)", tt.row.Title, tt.row.ID)
-
-		// Everything except repeat_rule byte-identical.
-		require.Equal(t, b.Title, a.Title)
-		require.Equal(t, b.ProjectID, a.ProjectID)
-		require.Equal(t, b.Done, a.Done)
-		require.True(t, b.DueDate.Equal(a.DueDate), "due_date changed on %d", b.ID)
-		require.True(t, b.StartDate.Equal(a.StartDate), "start_date changed on %d", b.ID)
-		require.True(t, b.EndDate.Equal(a.EndDate), "end_date changed on %d", b.ID)
-		require.Equal(t, b.RepeatAfter, a.RepeatAfter, "repeat_after changed on %d", b.ID)
-		require.Equal(t, b.RepeatMode, a.RepeatMode, "repeat_mode changed on %d", b.ID)
-		require.True(t, b.Updated.Equal(a.Updated), "updated bumped on %d", b.ID)
 	}
 
 	// Idempotency (R3 §4.4, first half): a second run changes nothing.
@@ -235,14 +239,13 @@ func snapshotBackfill20261214234916(t *testing.T, x *xorm.Engine) []tasksBackfil
 // VIKUNJA_TESTS_USE_CONFIG=1 point the test engine at the shared sandbox
 // postgres. It reads and updates LIVE rows without creating or dropping
 // tables, asserts the exact expected rule per R1SEED title (hardcoded,
-// independent of the implementation) plus byte-level preservation of every
-// other column, and restores every changed row to its pre-run state so the
-// corpus stays pristine for R5.3. Run it in isolation:
+// independent of the implementation) plus byte-level preservation, and
+// restores every changed row so the corpus stays pristine. Run in isolation:
 //
 //	VIKUNJA_MIGRATION_SEED_DB=1 go test ./pkg/migration/ -run SeededSandboxPostgres
 //
-// (the portable test above drops and rebuilds the tasks table, so the two
-// must not share a run against the shared database).
+// (the portable test drops and rebuilds the tasks table, so the two must not
+// share a run against the shared database).
 func TestBackfillRepeatRule20261214234916_SeededSandboxPostgres(t *testing.T) {
 	if os.Getenv("VIKUNJA_MIGRATION_SEED_DB") != "1" {
 		t.Skip("set VIKUNJA_MIGRATION_SEED_DB=1 (with VIKUNJA_TESTS_USE_CONFIG=1) to run the backfill against the seeded sandbox postgres")
@@ -251,20 +254,7 @@ func TestBackfillRepeatRule20261214234916_SeededSandboxPostgres(t *testing.T) {
 	x, err := db.CreateTestEngine()
 	require.NoError(t, err)
 
-	type seedRow struct {
-		ID          int64     `xorm:"bigint autoincr not null unique pk"`
-		Title       string    `xorm:"TEXT not null"`
-		RepeatAfter int64     `xorm:"bigint null"`
-		RepeatMode  int       `xorm:"not null default 0"`
-		DueDate     time.Time `xorm:"DATETIME null 'due_date'"`
-		StartDate   time.Time `xorm:"DATETIME null 'start_date'"`
-		EndDate     time.Time `xorm:"DATETIME null 'end_date'"`
-		RepeatRule  string    `xorm:"TEXT null"`
-		Updated     time.Time `xorm:"'updated'"`
-	}
-
-	var before []seedRow
-	require.NoError(t, x.Asc("id").Table("tasks").Find(&before))
+	before := snapshotBackfill20261214234916(t, x)
 	require.NotEmpty(t, before, "sandbox postgres tasks table is empty")
 
 	seeded := 0
@@ -312,25 +302,16 @@ func TestBackfillRepeatRule20261214234916_SeededSandboxPostgres(t *testing.T) {
 	migration := backfill20261214234916(t)
 	require.NoError(t, migration.Migrate(x))
 
-	var after []seedRow
-	require.NoError(t, x.Asc("id").Table("tasks").Find(&after))
+	after := snapshotBackfill20261214234916(t, x)
 	require.Len(t, after, len(before), "row count must not change")
 
 	changed := []int64{}
-	afterByTitle := map[string]seedRow{}
+	afterByTitle := map[string]tasksBackfillFixture20261214234916{}
 	for i := range before {
 		b, a := before[i], after[i]
-		require.Equal(t, b.ID, a.ID)
-		afterByTitle[a.Title] = a
-
 		// Every column except repeat_rule byte-identical (R3 §4.3).
-		require.Equal(t, b.Title, a.Title)
-		require.Equal(t, b.RepeatAfter, a.RepeatAfter, "repeat_after changed on %d", b.ID)
-		require.Equal(t, b.RepeatMode, a.RepeatMode, "repeat_mode changed on %d", b.ID)
-		require.True(t, b.DueDate.Equal(a.DueDate), "due_date changed on %d", b.ID)
-		require.True(t, b.StartDate.Equal(a.StartDate), "start_date changed on %d", b.ID)
-		require.True(t, b.EndDate.Equal(a.EndDate), "end_date changed on %d", b.ID)
-		require.True(t, b.Updated.Equal(a.Updated), "updated bumped on %d", b.ID)
+		assertBackfillPreservation20261214234916(t, b, a)
+		afterByTitle[a.Title] = a
 
 		if b.RepeatRule != a.RepeatRule {
 			changed = append(changed, b.ID)
@@ -359,8 +340,7 @@ func TestBackfillRepeatRule20261214234916_SeededSandboxPostgres(t *testing.T) {
 		_, err := x.Exec("UPDATE tasks SET repeat_rule = NULL WHERE id = ?", id)
 		require.NoError(t, err)
 	}
-	var restored []seedRow
-	require.NoError(t, x.Asc("id").Table("tasks").Find(&restored))
+	restored := snapshotBackfill20261214234916(t, x)
 	require.Len(t, restored, len(before))
 	for i := range before {
 		require.Equal(t, before[i].RepeatRule, restored[i].RepeatRule, "restore failed on %d", before[i].ID)
