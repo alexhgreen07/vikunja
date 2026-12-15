@@ -407,8 +407,8 @@ func chainAddOneMonthClamp(t time.Time) time.Time {
 	y, m, d := t.Date()
 	next := time.Date(y, m+1, 1, t.Hour(), t.Minute(), t.Second(), 0, t.Location())
 	day := d
-	if max := chainDaysInMonth(next.Year(), int(next.Month())); day > max {
-		day = max
+	if maxDays := chainDaysInMonth(next.Year(), int(next.Month())); day > maxDays {
+		day = maxDays
 	}
 	return time.Date(next.Year(), next.Month(), day, t.Hour(), t.Minute(), t.Second(), 0, t.Location())
 }

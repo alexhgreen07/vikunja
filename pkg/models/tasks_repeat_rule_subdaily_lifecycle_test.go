@@ -82,7 +82,7 @@ func TestTaskRepeatRule_SubDailyDSTLifecycle(t *testing.T) {
 	// after `now` - the literal catch-up target, plain integer arithmetic.
 	firstLatticeAfter := func(due time.Time, step time.Duration, now time.Time) time.Time {
 		diff := now.Sub(due)
-		require.True(t, diff > 0, "test anchors must be in the past")
+		require.Positive(t, diff, "test anchors must be in the past")
 		steps := diff/step + 1
 		return due.Add(steps * step)
 	}

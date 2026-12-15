@@ -194,17 +194,20 @@ test.describe('Task recurrence', () => {
 		await expect(input).toBeVisible()
 
 		// Sub-daily frequencies pass the light client shape check since the R2
-		// validator lift (SECONDLY lives here: no dropdown preset).
+		// validator lift. SECONDLY is the advanced-input escape hatch (no
+		// dropdown preset, R4): a rule that matches no preset keeps the editor
+		// on 'advanced', so the input stays mounted for the next edit.
 		const save = page.waitForResponse(r =>
 			new URL(r.url()).pathname.endsWith(`/tasks/${task.id}`) && r.request().method() === 'PATCH',
 		)
-		await input.fill('FREQ=HOURLY;INTERVAL=2')
+		await input.fill('FREQ=SECONDLY;INTERVAL=90')
 		await input.blur()
 		expect((await save).ok()).toBeTruthy()
 		await expect(page.locator('.repeat-after-input .help.is-danger')).toHaveCount(0)
+		await expect(page.locator('#repeatRulePreset')).toHaveValue('advanced')
 
 		const stored = await apiContext.get(`tasks/${task.id}`, {headers: {Authorization: `Bearer ${userToken}`}})
-		expect((await stored.json()).repeat_rule).toBe('FREQ=HOURLY;INTERVAL=2')
+		expect((await stored.json()).repeat_rule).toBe('FREQ=SECONDLY;INTERVAL=90')
 
 		// A shape outside the grammar surfaces the inline error; nothing is
 		// sent to the server and the stored rule survives.
@@ -214,7 +217,7 @@ test.describe('Task recurrence', () => {
 		await expect(page.locator('.repeat-after-input .help.is-danger')).toContainText('valid rule')
 
 		const after = await apiContext.get(`tasks/${task.id}`, {headers: {Authorization: `Bearer ${userToken}`}})
-		expect((await after.json()).repeat_rule).toBe('FREQ=HOURLY;INTERVAL=2')
+		expect((await after.json()).repeat_rule).toBe('FREQ=SECONDLY;INTERVAL=90')
 	})
 
 	test('sub-daily rules humanize in the task summary', async ({authenticatedPage: page}) => {
