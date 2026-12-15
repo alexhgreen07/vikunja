@@ -2199,33 +2199,19 @@ func setTaskDatesFromCurrentDateRepeat(oldTask, newTask *Task) {
 }
 
 // setTaskDatesRuleRepeat re-opens a task whose repeat_rule is set, computing
-// the next occurrence with the recurrence engine (design 4.1 of the RRULE
-// epic). It sits beside the legacy setTaskDates* helpers and is selected by
-// updateDone when RepeatRule is non-empty; the rule supersedes the legacy
-// repeat_after/repeat_mode fields for recurrence (design 3.2).
+// the next occurrence with the recurrence engine (design 4.1); updateDone
+// selects it when RepeatRule is non-empty, superseding the legacy
+// repeat_after/repeat_mode fields (design 3.2).
 //
-// The anchor is the task's due date (repeat_mode 0, the default) or now
-// (repeat_mode 2, and also a rule task without a due date, which has no
-// better anchor). Occurrences are walked to the first one strictly after
-// now, so a task marked done late re-opens at the next future occurrence
-// (catch-up) instead of replaying every missed one.
-//
-// When the rule is exhausted (COUNT/UNTIL ran out, or it can never match)
-// the task stays done: the rule ran out, so the task is finally done, and no
-// date is touched.
-//
-// Reminders and start/end dates delta-shift by newDue.Sub(oldDue), keeping
-// their relative offsets (the "keep the difference" philosophy of
-// setTaskDatesFromCurrentDateRepeat): reminders keep their offset from the
-// due date, start/end keep their span. A rule task without a due date has
-// no delta reference for the due date itself, but its travelling dates
-// still advance on completion (R3 Fix B): mode 0 shifts them by
-// next-now (exact legacy parity for the normal cycle), mode 2 re-anchors
-// start absolutely to next (R1 D7 refinement, exact legacy parity).
-//
-// An invalid rule cannot be stored through the API (write-time validation
-// rejects it); if one is found in storage anyway (direct database edit), it
-// is logged and the task stays done rather than guessing a schedule.
+// The anchor is the due date (mode 0) or now (mode 2 / no due date); the
+// walk lands on the first occurrence strictly after now (catch-up, not
+// replay). An exhausted rule leaves the task done, dates untouched.
+// Reminders and start/end delta-shift by newDue.Sub(oldDue), keeping their
+// relative offsets; a rule task without a due date still advances its
+// travelling dates on completion (R3 Fix B): mode 0 shifts by next-now,
+// mode 2 re-anchors start absolutely to next (R1 D7 refinement). An invalid
+// rule found in storage (the API rejects it at write time) is logged and the
+// task stays done rather than guessing a schedule.
 func setTaskDatesRuleRepeat(oldTask, newTask *Task) {
 	now := time.Now()
 
