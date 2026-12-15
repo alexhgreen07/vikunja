@@ -18,23 +18,15 @@ package recurrence
 
 import "strconv"
 
-// LegacyIntervalToRRule maps a legacy repeat_after interval (seconds) to
-// the equivalent RRULE string. It is the single source of truth shared by
-// the CalDAV legacy export and the automatic repeat_rule backfill
-// migration (R3 §2): backfill string == export string == migrate-on-edit
-// mapping, which is what keeps export -> import -> export a fixed point.
-//
-// The precedence mirrors the historical caldav getRruleFromInterval
-// exactly - week, day, hour, minute, then second - so every legacy
-// repeat_after value in 1..MaxTaskRepeatAfterSeconds maps to an
-// exactly-equivalent INTERVAL-only rule (R1 totality proof: lattice-seconds
-// == repeat_after on 27 boundary values + 20000 random samples, 0
-// mismatches). Sub-minute and non-divisible values land on SECONDLY, which
-// the sub-daily validator lift (R2) made expressible; that is what lets
-// the migration cover 100% of legacy states.
-//
-// A non-positive interval is not a repeating state and maps to the empty
-// string ("no rule"); the migration predicate excludes those rows anyway.
+// LegacyIntervalToRRule maps a legacy repeat_after interval (seconds) to the
+// equivalent RRULE string. Single source of truth shared by the CalDAV legacy
+// export and the repeat_rule backfill migration (R3 §2), keeping
+// export -> import -> export a fixed point. Precedence mirrors the historical
+// caldav getRruleFromInterval (week, day, hour, minute, second): every value
+// in 1..MaxTaskRepeatAfterSeconds maps to an exactly-equivalent INTERVAL-only
+// rule (R1 totality: 27 boundary + 20000 random samples, 0 mismatches);
+// sub-minute/non-divisible values land on SECONDLY (R2 validator lift) for
+// 100% legacy coverage. Non-positive -> "" (migration predicate excludes).
 func LegacyIntervalToRRule(seconds int64) string {
 	const (
 		minute = 60

@@ -38,15 +38,12 @@ const (
 	MaxRuleLength = 1024
 
 	// MaxBydayOrdinal is the largest accepted |ordinal| in a BYDAY part.
-	// RFC 5545 restricts ordinals to +1..+5 / -1..-5; the parser accepts
-	// larger values, but ordinals beyond the fifth weekday can never occur
-	// in a predictable way (and crashed older library versions), so they
-	// are rejected up front.
+	// RFC 5545 restricts ordinals to +1..+5 / -1..-5; larger values can
+	// never occur predictably (and crashed older library versions).
 	MaxBydayOrdinal = 5
 
 	// MaxByeasterOffset is the largest accepted |offset| in a BYEASTER
-	// part. The grammar leaves offsets unbounded; anything beyond a year in
-	// either direction can never match an Easter date, so it is rejected.
+	// part; anything beyond a year can never match an Easter date.
 	MaxByeasterOffset = 366
 )
 
@@ -74,22 +71,17 @@ func (err ErrInvalidRRule) Error() string {
 // normalized form to store.
 //
 // All seven RFC 5545 frequencies are allowed (DAILY, WEEKLY, MONTHLY,
-// YEARLY plus HOURLY, MINUTELY, SECONDLY): the sub-daily frequencies are
-// what every legacy repeat_after interval maps to (LegacyIntervalToRRule),
-// so any repeating task is expressible as a rule (R2 decision 1).
-//
-// Restrictions beyond the grammar:
-//   - the rule must not carry a DTSTART (the task's due date anchors the
-//     recurrence) and must be a single line;
-//   - BYDAY ordinals and BYEASTER offsets are range-checked so the value
-//     stays safe under any RRULE backend.
+// YEARLY plus HOURLY, MINUTELY, SECONDLY): every legacy repeat_after
+// interval maps to a sub-daily frequency (LegacyIntervalToRRule), so any
+// repeating task is expressible as a rule (R2 decision 1). Restrictions
+// beyond the grammar: no DTSTART (the due date anchors the recurrence),
+// single line, BYDAY ordinals and BYEASTER offsets range-checked.
 //
 // The RFC 5545 section 3.3.10 combination rules (a numbered BYDAY needs
 // FREQ=MONTHLY or YEARLY, BYWEEKNO only with YEARLY, BYYEARDAY not with
 // DAILY/WEEKLY/MONTHLY, BYMONTHDAY not with WEEKLY, BYSETPOS needs a
-// companion BY part) are enforced by the strict parser inside Validate -
-// the grammar authority stays single (design 4.3) - and are pinned as
-// regressions by recurrence_test.go rather than duplicated here.
+// companion BY part) are enforced by the strict parser and pinned as
+// regressions by recurrence_test.go (design 4.3).
 //
 // An empty string is not a valid rule; callers treat it as "no rule" before
 // reaching Validate.
@@ -99,9 +91,8 @@ func Validate(rule string) (string, error) {
 }
 
 // validateAndParse runs every Validate check and returns the parsed rule
-// together with its canonical normalized form. Validate and NextAfter share
-// it so the grammar authority stays single (design 4.3): every string the
-// engine expands has passed exactly these checks.
+// together with its canonical normalized form; Validate and NextAfter share
+// it so the grammar authority stays single (design 4.3).
 func validateAndParse(rule string) (*rr.RRule, string, error) {
 	if utf8.RuneCountInString(rule) > MaxRuleLength {
 		return nil, "", ErrInvalidRRule{Rule: rule, Reason: fmt.Sprintf("a rule may be at most %d characters long", MaxRuleLength)}

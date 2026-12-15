@@ -28,12 +28,9 @@ import (
 // maxNextIterations caps the occurrence walk in NextAfter (design 4.1 DoS
 // guard, precedent GHSA-r4fg-73rc-hhh7). With FREQ >= DAILY every step
 // advances at least one day, so the cap only trips for anchors more than
-// ~274 years in the past. Sub-daily frequencies step finer (a SECONDLY;1
-// walk covers ~27.8h, MINUTELY;1 ~69.4d, HOURLY;1 ~11.4y of anchor age),
-// but the closed-form fast path in NextAfter makes the cap unreachable for
-// INTERVAL-only sub-daily rules - every shape the legacy migration writes.
-// On cap hit NextAfter falls back to one rule interval past now instead of
-// walking forever.
+// ~274 years in the past; INTERVAL-only sub-daily rules take the closed-form
+// fast path in NextAfter instead. On cap hit the result falls back to one
+// rule interval past now.
 const maxNextIterations = 100000
 
 // NextAfter computes the next occurrence of rule strictly after now,
@@ -42,9 +39,8 @@ const maxNextIterations = 100000
 //   - The rule is validated first (validateAndParse); an invalid rule
 //     returns its ErrInvalidRRule unchanged.
 //   - The anchor becomes DTSTART in UTC (design 4.3): occurrences are
-//     computed on the anchor's UTC wall clock, deterministic across servers
-//     regardless of the offset a client sent. Vikunja stores and serves due
-//     dates as UTC instants, so the returned time is UTC.
+//     computed on the anchor's UTC wall clock, deterministic across servers;
+//     the returned time is UTC like every stored due date.
 //   - The walk always advances at least one occurrence past the anchor,
 //     even when the task is marked done before its due date, mirroring the
 //     legacy addRepeatIntervalToTime contract. Occurrences at or before the
@@ -55,22 +51,16 @@ const maxNextIterations = 100000
 //   - When COUNT/UNTIL is exhausted (or the rule can never match), the zero
 //     time is returned with exhausted=true: the rule ran out, the task is
 //     finally done and must not re-open.
-//   - Plain INTERVAL-only sub-daily rules (FREQ=HOURLY/MINUTELY/SECONDLY
-//     with no BY, COUNT or UNTIL part) short-circuit to the closed-form
-//     absolute-elapsed computation the legacy engine performs (O(1), exact
-//     legacy parity, iteration cap unreachable); every other rule takes the
-//     walk below.
+//   - Plain INTERVAL-only sub-daily rules short-circuit to the closed-form
+//     absolute-elapsed computation below; every other rule takes the walk.
 //   - If the walk hits maxNextIterations without passing now, the result is
 //     now advanced by the rule's first full interval (design 4.1 fallback)
 //     and the condition is logged.
 //
-// The walk is a single pass over the rule's iterator, skipping occurrences
-// at or before the anchor. That is semantically identical to repeatedly
-// calling rule.After(current, false) from the anchor (verified case-by-case
-// in next_test.go) but costs O(occurrences) instead of O(occurrences^2):
-// After builds a fresh iterator from DTSTART per call, so a repeated-After
-// walk could never bound its own work and would defeat the DoS guard the
-// iteration cap exists for.
+// The walk is a single pass over the rule's iterator: semantically
+// identical to repeatedly calling rule.After(current, false) from the
+// anchor (verified in next_test.go) but O(occurrences) instead of
+// O(occurrences^2), so the DoS guard's work stays bounded.
 //
 // Month-end rules SKIP short months per RFC 5545 (a 31st due date lands on
 // March 31 after January 31); the legacy repeat_mode=1 path CLAMPS instead
@@ -84,15 +74,10 @@ func NextAfter(rule string, anchor, now time.Time) (next time.Time, exhausted bo
 
 	anchorUTC := anchor.UTC()
 
-	// Closed-form fast path (R2 design item 4, R1 D8): a plain
-	// INTERVAL-only sub-daily rule is pure absolute-elapsed arithmetic -
-	// the same computation the legacy addRepeatIntervalToTime performs -
-	// so the answer is O(1) and the iteration cap is unreachable for every
-	// shape the legacy migration writes. R2 Part A proved the walk and the
-	// legacy computation agree on 980 cases across both Toronto DST
-	// transitions; next_subdaily_test.go pins fast-path == walk == legacy
-	// on the compressed grid. Rules carrying BY/COUNT/UNTIL parts, and all
-	// FREQ >= DAILY rules, keep the walk below.
+	// Closed-form fast path (R2 design item 4, R1 D8): pure absolute-elapsed
+	// arithmetic, the same computation the legacy addRepeatIntervalToTime
+	// performs (O(1); R2 Part A 980-case parity, pinned by
+	// next_subdaily_test.go). BY/COUNT/UNTIL or FREQ >= DAILY rules walk.
 	if d, ok := intervalOnlySubDailyDuration(parsed.OrigOptions); ok {
 		// The library truncates DTSTART to whole seconds; mirror that so
 		// the fast path and the walk agree bit-for-bit.
@@ -135,11 +120,10 @@ func NextAfter(rule string, anchor, now time.Time) (next time.Time, exhausted bo
 }
 
 // firstIntervalAfter advances now by the rule's first full interval
-// (INTERVAL x the FREQ unit, minimum 1). It is the NextAfter fallback for
-// when the iteration cap trips (design 4.1). Month and year steps clamp the
-// day of month to the target month's last day (Jan 31 + 1 month -> Feb 28/29,
-// the legacy addOneMonthToDate convention) instead of normalizing into the
-// following month (time.AddDate would give Mar 3); the wall clock survives.
+// (INTERVAL x the FREQ unit, minimum 1); the NextAfter fallback when the
+// iteration cap trips (design 4.1). Month and year steps clamp to the target
+// month's last day (Jan 31 + 1 month -> Feb 28/29, the legacy
+// addOneMonthToDate convention) instead of normalizing into the next month.
 func firstIntervalAfter(now time.Time, options rr.ROption) time.Time {
 	interval := options.Interval
 	if interval < 1 {
@@ -156,14 +140,10 @@ func firstIntervalAfter(now time.Time, options rr.ROption) time.Time {
 	case rr.DAILY:
 		return now.AddDate(0, 0, interval)
 	case rr.HOURLY, rr.MINUTELY, rr.SECONDLY:
-		// Per-unit stepping (R2 item 3 / R1 D8 - mandatory fix): the
-		// fallback advances now by the rule's actual sub-daily interval,
-		// absolute-elapsed per the DST contract. The frozen day-step here
-		// was demonstrably wrong when reachable (a 1s rule jumping +1 day
-		// on cap trip). The closed-form fast path in NextAfter makes this
-		// unreachable for INTERVAL-only sub-daily rules, but BY-carrying
-		// sub-daily rules can still trip the cap and must step by their
-		// true interval.
+		// Per-unit stepping (R2 item 3 / R1 D8 - mandatory fix): advance by
+		// the rule's actual sub-daily interval, absolute-elapsed per the DST
+		// contract. Unreachable for INTERVAL-only rules (fast path), but
+		// BY-carrying sub-daily rules can still trip the cap.
 		return now.Add(subDailyIntervalDuration(options))
 	default:
 		return now.AddDate(0, 0, interval)
@@ -172,13 +152,10 @@ func firstIntervalAfter(now time.Time, options rr.ROption) time.Time {
 
 // legacyIntervalNext computes the first occurrence of an absolute-elapsed
 // lattice (anchor + k*interval, k >= 1) strictly after now - the exact
-// computation the legacy addRepeatIntervalToTime performs (pkg/models),
-// which is why migrated shapes keep bit-identical completion arithmetic
-// (R1 P1/P4, R2 Part A). The DST contract is absolute-elapsed (R2
-// decision 2): with a UTC anchor the lattice is pure UTC-civil arithmetic,
-// so DST transitions in any display timezone cannot distort it - the
-// repeated wall hour yields two occurrences one absolute interval apart,
-// a skipped wall hour simply does not appear.
+// computation the legacy addRepeatIntervalToTime performs (pkg/models), so
+// migrated shapes keep bit-identical completion arithmetic (R1 P1/P4, R2
+// Part A). Absolute-elapsed (R2 decision 2): with a UTC anchor the lattice
+// is pure UTC-civil arithmetic, immune to display-timezone DST transitions.
 func legacyIntervalNext(now, anchor time.Time, interval time.Duration) time.Time {
 	// Always advance at least one interval, even when the anchor is at or
 	// after now (early completion), mirroring the legacy contract.
