@@ -27,9 +27,8 @@ import (
 	"xorm.io/xorm"
 )
 
-// tasksBackfillRepeatRule20261214234916 is the row shape the backfill
-// reads and writes: the legacy recurrence columns plus the rule column
-// added by 20261210055540.
+// tasksBackfillRepeatRule20261214234916 is the row shape the backfill reads
+// and writes: the legacy recurrence columns plus the 20261210055540 rule column.
 type tasksBackfillRepeatRule20261214234916 struct {
 	ID          int64     `xorm:"bigint autoincr not null unique pk"`
 	RepeatAfter int64     `xorm:"bigint null"`
@@ -48,12 +47,11 @@ func (tasksBackfillRepeatRule20261214234916) TableName() string {
 //     migration package free of a models dependency): FREQ=MONTHLY
 //     anchored on the stored due day, canonical UNPADDED BYMONTHDAY
 //     (R1 D9 - the library canonicalizes BYMONTHDAY=01 to 1, so the
-//     stored form is the fixed point; the pre-migration CalDAV export
-//     path keeps its padded representation and its days 01-09 export
-//     byte-diff is the one documented fixed-point exception). Zero due
-//     date -> plain FREQ=MONTHLY (deliberate deviation from the export's
-//     zero-time BYMONTHDAY=01 quirk; exotic shape, zero prod instances).
-//     repeat_after is ignored, exactly like the legacy engine.
+//     stored form is the fixed point; the pre-migration export's padded
+//     days 01-09 byte-diff is the one documented fixed-point exception).
+//     Zero due date -> plain FREQ=MONTHLY (deliberate deviation from the
+//     export's zero-time BYMONTHDAY=01 quirk; exotic, zero prod
+//     instances). repeat_after is ignored, exactly like the legacy engine.
 //   - modes 0/2: recurrence.LegacyIntervalToRRule, the shared mapping
 //     lifted from the CalDAV export, so the backfilled string equals the
 //     export string (R3 §2 single source of truth).
@@ -77,12 +75,11 @@ func init() {
 		Migrate: func(tx *xorm.Engine) error {
 			// Selection predicate (R3 §2): mode 1 is repeating regardless
 			// of repeat_after (the legacy switch checks mode first); modes
-			// 0/2 with repeat_after > 0 repeat on the interval; mode 0/2
-			// with repeat_after = 0 are not repeating and stay untouched.
-			// The repeat_rule guard gives idempotency, crash-resume safety
-			// and dump/restore safety (a restored dump may already carry
-			// rules). Portable across postgres/mysql/sqlite: no string
-			// arithmetic, only comparisons.
+			// 0/2 repeat on repeat_after > 0, and repeat_after = 0 rows are
+			// not repeating and stay untouched. The repeat_rule guard gives
+			// idempotency, crash-resume and dump/restore safety. Portable
+			// across postgres/mysql/sqlite: only comparisons, no string
+			// arithmetic.
 			var rows []tasksBackfillRepeatRule20261214234916
 			err := tx.
 				Where("(repeat_mode = 1 OR repeat_after > 0) AND (repeat_rule IS NULL OR repeat_rule = '')").
@@ -101,12 +98,10 @@ func init() {
 				}
 
 				// Defense in depth (R3 §2): every computed rule passes
-				// through Validate before it is written. A rule that
-				// fails is NOT written - the task stays legacy and is
-				// retried on the next re-run (the guard makes the retry
-				// safe). Unreachable for the shapes the R1 audit proved
-				// total, but cheap insurance against a future mapping
-				// change.
+				// through Validate before it is written; a failure is NOT
+				// written (the task stays legacy, retried on the next re-run
+				// - the guard makes the retry safe). Unreachable for the
+				// R1-audit-proven-total shapes; cheap insurance.
 				normalized, err := recurrence.Validate(rule)
 				if err != nil {
 					log.Errorf("[MIGRATION] task %d: computed repeat_rule %q failed validation, skipping: %v", rows[i].ID, rule, err)
@@ -115,13 +110,11 @@ func init() {
 				}
 
 				// Per-row single-column update (the 20200515172220
-				// data-migration precedent: find-all + per-row update), raw
-				// and parameterized so no ORM timestamp magic can touch
-				// anything else: a migration is not a user edit - no
-				// updated-timestamp bump, no view-sort churn, no
-				// notification-like side effects. The guard on the UPDATE
-				// keeps a concurrent rule-setting race (API write between
-				// the SELECT and the UPDATE) from being overwritten.
+				// data-migration precedent), raw and parameterized: a
+				// migration is not a user edit - no updated-timestamp bump,
+				// no view-sort churn, no notification-like side effects.
+				// The UPDATE guard keeps a concurrent rule-setting race
+				// (API write between SELECT and UPDATE) from being clobbered.
 				_, err = tx.Exec(
 					"UPDATE tasks SET repeat_rule = ? WHERE id = ? AND (repeat_rule IS NULL OR repeat_rule = '')",
 					normalized, rows[i].ID,
@@ -132,9 +125,8 @@ func init() {
 				updated++
 			}
 
-			// Operator visibility (R3 §2 optional progress line): repeating
-			// tasks are a small minority in practice, so one summary line
-			// suffices; the logger is not initialized in every context.
+			// Operator visibility (R3 §2): one summary line suffices; the
+			// logger is not initialized in every context.
 			if log.IsInitialized() && len(rows) > 0 {
 				log.Infof("[MIGRATION] repeat_rule backfill: %d rule(s) written, %d row(s) skipped of %d candidate(s)", updated, skipped, len(rows))
 			}
@@ -144,10 +136,8 @@ func init() {
 			// No-op (R3 §2, same precedent as 20261210055540): a blanket
 			// "clear all rules" rollback would erase user-edited rules
 			// coexisting with the legacy fields under dual-write - data
-			// loss. The operational rollback path is lossless and per
-			// task: clear that task's repeat_rule and the untouched
-			// legacy fields immediately resume driving recurrence (the
-			// engine falls back when the rule is empty).
+			// loss. The lossless per-task rollback: clear that task's
+			// repeat_rule and the untouched legacy fields resume recurrence.
 			return nil
 		},
 	})
