@@ -26,15 +26,6 @@ const t: RepeatRuleTranslator = (key, named) => {
 }
 
 describe('humanizeRepeatRule', () => {
-	it('phrases the #1369/design 7.3 example grammar verbatim', () => {
-		expect(humanizeRepeatRule('FREQ=MONTHLY;INTERVAL=3')).toBe('Every 3 months')
-		expect(humanizeRepeatRule('FREQ=MONTHLY;BYMONTHDAY=31')).toBe('Every month on the 31st')
-		expect(humanizeRepeatRule('FREQ=MONTHLY;BYMONTHDAY=-1')).toBe('Every month on the last day')
-		expect(humanizeRepeatRule('FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29')).toBe('Every year on February 29')
-		expect(humanizeRepeatRule('FREQ=WEEKLY;BYDAY=MO,WE,FR')).toBe('Every Monday, Wednesday and Friday')
-		expect(humanizeRepeatRule('FREQ=YEARLY;INTERVAL=2')).toBe('Every 2 years')
-	})
-
 	it.each([
 		['FREQ=DAILY', 'Every day'],
 		['FREQ=DAILY;INTERVAL=1', 'Every day'],
@@ -75,32 +66,28 @@ describe('humanizeRepeatRule', () => {
 		['FREQ=YEARLY;BYMONTH=3', 'Every year in March'],
 		['FREQ=YEARLY;INTERVAL=2;BYMONTH=3', 'Every 2 years in March'],
 		['FREQ=YEARLY;INTERVAL=2;BYMONTH=2;BYMONTHDAY=29', 'Every 2 years on February 29'],
+		// #1369/design 7.3 example grammar.
+		['FREQ=MONTHLY;INTERVAL=3', 'Every 3 months'],
+		['FREQ=MONTHLY;BYMONTHDAY=31', 'Every month on the 31st'],
+		['FREQ=MONTHLY;BYMONTHDAY=-1', 'Every month on the last day'],
+		['FREQ=YEARLY;BYMONTH=2;BYMONTHDAY=29', 'Every year on February 29'],
+		['FREQ=WEEKLY;BYDAY=MO,WE,FR', 'Every Monday, Wednesday and Friday'],
+		['FREQ=YEARLY;INTERVAL=2', 'Every 2 years'],
+		// COUNT/UNTIL best-effort suffixes (date-only UNTIL normalizes to the same phrase).
+		['FREQ=DAILY;COUNT=3', 'Every day, 3 times'],
+		['FREQ=DAILY;COUNT=1', 'Every day, once'],
+		['FREQ=DAILY;UNTIL=20270102T000000Z', 'Every day, until January 2, 2027'],
+		['FREQ=DAILY;UNTIL=20270102', 'Every day, until January 2, 2027'],
+		['FREQ=HOURLY;COUNT=3', 'Every hour, 3 times'],
+		['FREQ=MINUTELY;UNTIL=20270102T000000Z', 'Every minute, until January 2, 2027'],
+		['FREQ=SECONDLY;INTERVAL=90;COUNT=2', 'Every 90 seconds, 2 times'],
+		// First/last BYSETPOS shapes; WKST ignored; the RRULE: prefix is stripped.
+		['FREQ=MONTHLY;BYSETPOS=-1;BYDAY=FR', 'Every month on the last Friday'],
+		['FREQ=MONTHLY;BYSETPOS=1;BYDAY=MO', 'Every month on the first Monday'],
+		['FREQ=WEEKLY;WKST=SU;BYDAY=MO', 'Every Monday'],
+		['RRULE:FREQ=DAILY', 'Every day'],
 	])('phrases %s', (rule, want) => {
 		expect(humanizeRepeatRule(rule)).toBe(want)
-	})
-
-	it('phrases COUNT and UNTIL as best-effort suffixes', () => {
-		expect(humanizeRepeatRule('FREQ=DAILY;COUNT=3')).toBe('Every day, 3 times')
-		expect(humanizeRepeatRule('FREQ=DAILY;COUNT=1')).toBe('Every day, once')
-		expect(humanizeRepeatRule('FREQ=DAILY;UNTIL=20270102T000000Z')).toBe('Every day, until January 2, 2027')
-		// date-only UNTIL normalizes to the same phrase (design 6.4 form)
-		expect(humanizeRepeatRule('FREQ=DAILY;UNTIL=20270102')).toBe('Every day, until January 2, 2027')
-	})
-
-	it('phrases sub-daily COUNT/UNTIL suffixes with the shared tail', () => {
-		expect(humanizeRepeatRule('FREQ=HOURLY;COUNT=3')).toBe('Every hour, 3 times')
-		expect(humanizeRepeatRule('FREQ=MINUTELY;UNTIL=20270102T000000Z')).toBe('Every minute, until January 2, 2027')
-		expect(humanizeRepeatRule('FREQ=SECONDLY;INTERVAL=90;COUNT=2')).toBe('Every 90 seconds, 2 times')
-	})
-
-	it('phrases the first/last BYSETPOS shape best-effort', () => {
-		expect(humanizeRepeatRule('FREQ=MONTHLY;BYSETPOS=-1;BYDAY=FR')).toBe('Every month on the last Friday')
-		expect(humanizeRepeatRule('FREQ=MONTHLY;BYSETPOS=1;BYDAY=MO')).toBe('Every month on the first Monday')
-	})
-
-	it('ignores WKST and strips the RRULE: prefix', () => {
-		expect(humanizeRepeatRule('FREQ=WEEKLY;WKST=SU;BYDAY=MO')).toBe('Every Monday')
-		expect(humanizeRepeatRule('RRULE:FREQ=DAILY')).toBe('Every day')
 	})
 
 	it.each([
@@ -301,15 +288,10 @@ describe('legacyIntervalToRule', () => {
 		expect(legacyIntervalToRule(-5)).toBe('')
 		expect(legacyIntervalToRule(Number.NaN)).toBe('')
 	})
-
-	it('every mapped rule phrases and re-parses (canonical fixed point)', () => {
-		for (const seconds of [60, 90, 3600, 90000, 86400, 604800, 315360000]) {
-			const rule = legacyIntervalToRule(seconds)
-			expect(rule).not.toBe('')
-			expect(humanizeRepeatRule(rule)).not.toBe(rule)
-			expect(matchPreset(rule)?.preset ?? 'advanced').toBeTruthy()
-		}
-	})
+	// The client-side "every mapped rule phrases and re-parses" fixed-point it was
+	// dropped per the S1 audit (contract row 1): the backend legacy_test.go pins the
+	// canonical fixed point per mapped rule; the client needs byte-identity only,
+	// which the boundary table above keeps.
 })
 
 describe('legacyTaskToRule', () => {
@@ -368,9 +350,8 @@ describe('repeatsToRule', () => {
 		expect(repeatsToRule({type: 'days', amount: -2})).toBe('')
 	})
 
-	it('emits rules the server validator accepts (round trip through matchPreset)', () => {
-		for (const repeats of [{type: 'hours', amount: 1}, {type: 'days', amount: 2}, {type: 'months', amount: 6}, {type: 'years', amount: 1}] as const) {
-			const rule = repeatsToRule(repeats)
+	it('emits rules the server validator accepts for every quick-add mapping', () => {
+		for (const [, rule] of quickAddCases) {
 			expect(quickRuleCheck(rule)).toBeNull()
 			expect(matchPreset(rule)).toBeTruthy()
 		}
@@ -388,18 +369,14 @@ describe('isRepeatingTask', () => {
 })
 
 describe('repeatTooltipContent', () => {
-	it('humanizes the rule for rule tasks', () => {
-		expect(repeatTooltipContent({repeat_after: 0, repeat_mode: 0, repeat_rule: 'FREQ=MONTHLY;INTERVAL=3'}, t)).toBe('Every 3 months')
-	})
-
-	it('appends the from-completion-date suffix for mode 2 rule tasks', () => {
-		expect(repeatTooltipContent({repeat_after: 0, repeat_mode: 2, repeat_rule: 'FREQ=DAILY'}, t)).toBe('Every day, from completion date')
-	})
-
-	it('falls back to the legacy summary for interval tasks', () => {
-		expect(repeatTooltipContent({repeat_after: 3 * 86400, repeat_mode: 0, repeat_rule: ''}, t)).toBe('summary(3)')
-		expect(repeatTooltipContent({repeat_after: 3 * 86400, repeat_mode: 2, repeat_rule: ''}, t)).toBe('summary(3), from completion date')
-		expect(repeatTooltipContent({repeat_after: 0, repeat_mode: 1, repeat_rule: ''}, t)).toBe('task.repeat.monthly')
-		expect(repeatTooltipContent({repeat_after: 0, repeat_mode: 2, repeat_rule: ''}, t)).toBe('task.repeat.fromCurrentDate')
+	it.each([
+		[{repeat_after: 0, repeat_mode: 0, repeat_rule: 'FREQ=MONTHLY;INTERVAL=3'}, 'Every 3 months'],
+		[{repeat_after: 0, repeat_mode: 2, repeat_rule: 'FREQ=DAILY'}, 'Every day, from completion date'],
+		[{repeat_after: 3 * 86400, repeat_mode: 0, repeat_rule: ''}, 'summary(3)'],
+		[{repeat_after: 3 * 86400, repeat_mode: 2, repeat_rule: ''}, 'summary(3), from completion date'],
+		[{repeat_after: 0, repeat_mode: 1, repeat_rule: ''}, 'task.repeat.monthly'],
+		[{repeat_after: 0, repeat_mode: 2, repeat_rule: ''}, 'task.repeat.fromCurrentDate'],
+	])('tooltips %j', (task, want) => {
+		expect(repeatTooltipContent(task, t)).toBe(want)
 	})
 })

@@ -3,19 +3,10 @@ import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
 import type {IRepeatAfter} from '@/types/IRepeatAfter'
 
 // Client-side companion to the backend pkg/recurrence.Validate (P1 design 3.4/7.x,
-// epic task 3322). The server is the single source of truth for rule validity: these
-// helpers only build rules from presets, phrase them for tooltips, and run the light
-// shape check the design assigns to the client (starts with FREQ=, FREQ in the
-// allowed set) so obvious garbage does not need a round trip. Canonical part order
-// and normalization live in the server (kentonium3/rrule-go String()); the preset
-// builder below emits strings that are already in that canonical form (P2 corpus).
-//
-// R4/R5.2 extension (RRULE-first replacement): the allowed frequency set covers the
-// sub-daily RFC frequencies (R2 ruling: SECONDLY included for full legacy coverage),
-// hourly/minutely join the preset grammar, and the legacy migration helpers
-// (legacyIntervalToRule/legacyTaskToRule) mirror the backend pkg/recurrence
-// LegacyIntervalToRRule + the repeat_rule backfill migration so the editor shows the
-// same rule the server would store (export fixed-point).
+// epic task 3322): the server owns rule validity, canonical part order and
+// normalization; these helpers build preset rules (already canonical, P2 corpus),
+// phrase them for tooltips, and run the light client shape check (design 7.2). The
+// sub-daily frequency set and the legacy mapping ports are documented at their defs.
 
 export const REPEAT_RULE_MAX_LENGTH = 1024
 
@@ -89,11 +80,9 @@ export function stripRulePrefix(rule: string): string {
 	return rule.trim().replace(/^RRULE:/i, '').trim()
 }
 
-// The light client-side shape check from design 7.2. Returns a short machine reason
-// (for tests/logs) or null when the rule passes the light check. Deeper validity
-// (ranges, ordinals, part combinations) is the server's job; an invalid rule simply
-// never reaches the server from this UI, and anything stored out-of-band surfaces
-// through the API's own error messages.
+// The light client-side shape check (design 7.2): a short machine reason for
+// tests/logs, or null. Deeper validity is the server's job; out-of-band rules
+// surface through the API's own error messages.
 export function quickRuleCheck(rule: string): string | null {
 	// Newline check runs on the raw input: stripRulePrefix trims, which would
 	// otherwise hide the trailing-newline class the server rejects (P2 corpus).
@@ -108,17 +97,12 @@ export function quickRuleCheck(rule: string): string | null {
 	return null
 }
 
-function clampInterval(value?: number): number {
-	if (value === undefined || !Number.isFinite(value)) return 2
-	return Math.min(99, Math.max(2, Math.trunc(value)))
-}
-
-// Sub-daily presets carry INTERVAL=1 as their bare form (FREQ=HOURLY, not
-// FREQ=HOURLY;INTERVAL=1 - same canonical collapse the weekly/daily presets use),
-// so their interval range starts at 1 instead of 2.
-function clampSubDailyInterval(value?: number): number {
-	if (value === undefined || !Number.isFinite(value)) return 1
-	return Math.min(99, Math.max(1, Math.trunc(value)))
+// The floor differs by preset family: standard presets start at INTERVAL=2; sub-daily
+// presets carry INTERVAL=1 as their bare form (the canonical collapse the
+// weekly/daily presets use), so their range starts at 1.
+function clampInterval(value: number | undefined, floor: number): number {
+	if (value === undefined || !Number.isFinite(value)) return floor
+	return Math.min(99, Math.max(floor, Math.trunc(value)))
 }
 
 function clampDay(value?: number | 'last'): number {
@@ -126,9 +110,8 @@ function clampDay(value?: number | 'last'): number {
 	return Math.min(31, Math.max(1, Math.trunc(value)))
 }
 
-// Builds the rule string for a preset. Every output is already in the server's
-// canonical part order (FREQ, INTERVAL, BY*), so a saved preset round-trips
-// byte-identically through the server's normalize step.
+// Builds the rule string for a preset; every output is already in the server's
+// canonical part order, so a saved preset round-trips byte-identically.
 export function buildPresetRule(preset: RepeatPreset, options: {interval?: number, day?: number | 'last'} = {}): string {
 	switch (preset) {
 		case 'daily':
@@ -136,19 +119,19 @@ export function buildPresetRule(preset: RepeatPreset, options: {interval?: numbe
 		case 'weekly':
 			return 'FREQ=WEEKLY'
 		case 'weeks':
-			return `FREQ=WEEKLY;INTERVAL=${clampInterval(options.interval)}`
+			return `FREQ=WEEKLY;INTERVAL=${clampInterval(options.interval, 2)}`
 		case 'monthDay':
 			return options.day === 'last'
 				? 'FREQ=MONTHLY;BYMONTHDAY=-1'
 				: `FREQ=MONTHLY;BYMONTHDAY=${clampDay(options.day)}`
 		case 'months':
-			return `FREQ=MONTHLY;INTERVAL=${clampInterval(options.interval)}`
+			return `FREQ=MONTHLY;INTERVAL=${clampInterval(options.interval, 2)}`
 		case 'hourly': {
-			const interval = clampSubDailyInterval(options.interval)
+			const interval = clampInterval(options.interval, 1)
 			return interval > 1 ? `FREQ=HOURLY;INTERVAL=${interval}` : 'FREQ=HOURLY'
 		}
 		case 'minutely': {
-			const interval = clampSubDailyInterval(options.interval)
+			const interval = clampInterval(options.interval, 1)
 			return interval > 1 ? `FREQ=MINUTELY;INTERVAL=${interval}` : 'FREQ=MINUTELY'
 		}
 		case 'quarterly':
@@ -209,9 +192,8 @@ function matchMonthDay(day: string | undefined, interval: number): PresetMatch {
 	return {preset: 'advanced'}
 }
 
-// Maps a stored rule onto the preset select. Returns null only for empty or
-// unparseable rules; anything valid but outside the preset grammar matches
-// {preset: 'advanced'} so the raw input can show it.
+// Maps a stored rule onto the preset select; valid rules outside the preset
+// grammar match {preset: 'advanced'}, null only for empty/unparseable input.
 export function matchPreset(rule: string): PresetMatch | null {
 	const parsed = parseRuleParts(rule)
 	if (!parsed) return null
@@ -354,11 +336,6 @@ function humanizeBysetpos(raw: string, parsed: ParsedRule, suffix: string): stri
 	return raw
 }
 
-function humanizeDaily(raw: string, parsed: ParsedRule, suffix: string): string {
-	if (shapingKeys(parsed).length !== 0) return raw
-	return `${parsed.interval > 1 ? `Every ${parsed.interval} days` : 'Every day'}${suffix}`
-}
-
 function humanizeWeekly(raw: string, parsed: ParsedRule, suffix: string): string {
 	const {interval, parts} = parsed
 	const shaping = shapingKeys(parsed)
@@ -405,24 +382,6 @@ function humanizeMonthly(raw: string, parsed: ParsedRule, suffix: string): strin
 	return raw
 }
 
-// Sub-daily phrasers (R4 section 3): mirror the daily/weekly structure and reuse
-// the shared suffix; any BY part forces the raw fallback (sub-daily + BY is exotic
-// and mostly rejected by the server's RFC 5545 3.3.10 combination rules anyway).
-function humanizeHourly(raw: string, parsed: ParsedRule, suffix: string): string {
-	if (shapingKeys(parsed).length !== 0) return raw
-	return `${parsed.interval > 1 ? `Every ${parsed.interval} hours` : 'Every hour'}${suffix}`
-}
-
-function humanizeMinutely(raw: string, parsed: ParsedRule, suffix: string): string {
-	if (shapingKeys(parsed).length !== 0) return raw
-	return `${parsed.interval > 1 ? `Every ${parsed.interval} minutes` : 'Every minute'}${suffix}`
-}
-
-function humanizeSecondly(raw: string, parsed: ParsedRule, suffix: string): string {
-	if (shapingKeys(parsed).length !== 0) return raw
-	return `${parsed.interval > 1 ? `Every ${parsed.interval} seconds` : 'Every second'}${suffix}`
-}
-
 function humanizeYearly(raw: string, parsed: ParsedRule, suffix: string): string {
 	const {interval, parts} = parsed
 	const shaping = shapingKeys(parsed)
@@ -442,11 +401,18 @@ function humanizeYearly(raw: string, parsed: ParsedRule, suffix: string): string
 	return raw
 }
 
-// Human-readable phrase for a stored (canonical) rule, per design 7.3. Covers the
-// preset grammar cleanly plus the nearby shapes from the #1369 wishlist; anything
-// exotic (BYHOUR, BYEASTER, odd BYSETPOS, unparseable input) falls back to the raw
-// rule string. Pure function; English by design (the i18n-ized tooltip phrase is a
-// follow-up candidate, see the P5 finish comment).
+// The four frequencies whose phrasing is the bare "Every N unit" shape (R4 §3:
+// sub-daily phrasers mirror the daily/weekly structure; any BY part forces raw).
+const SIMPLE_FREQ_UNITS: Record<string, [string, string]> = {
+	DAILY: ['day', 'days'],
+	HOURLY: ['hour', 'hours'],
+	MINUTELY: ['minute', 'minutes'],
+	SECONDLY: ['second', 'seconds'],
+}
+
+// Human-readable phrase for a stored (canonical) rule, per design 7.3: the preset
+// grammar plus the nearby #1369 wishlist shapes; anything exotic falls back to the
+// raw rule string. Pure function; English by design (i18n phrase is a follow-up).
 export function humanizeRepeatRule(rule: string): string {
 	const raw = (rule ?? '').trim()
 	const parsed = parseRuleParts(raw)
@@ -457,18 +423,18 @@ export function humanizeRepeatRule(rule: string): string {
 	const suffix = ruleSuffix(parsed.parts)
 	if (suffix === null) return raw
 	if (parsed.parts.has('BYSETPOS')) return humanizeBysetpos(raw, parsed, suffix)
-	if (parsed.freq === 'HOURLY') return humanizeHourly(raw, parsed, suffix)
-	if (parsed.freq === 'MINUTELY') return humanizeMinutely(raw, parsed, suffix)
-	if (parsed.freq === 'SECONDLY') return humanizeSecondly(raw, parsed, suffix)
-	if (parsed.freq === 'DAILY') return humanizeDaily(raw, parsed, suffix)
+	const simpleUnits = SIMPLE_FREQ_UNITS[parsed.freq]
+	if (simpleUnits !== undefined) {
+		if (shapingKeys(parsed).length !== 0) return raw
+		return `${parsed.interval > 1 ? `Every ${parsed.interval} ${simpleUnits[1]}` : `Every ${simpleUnits[0]}`}${suffix}`
+	}
 	if (parsed.freq === 'WEEKLY') return humanizeWeekly(raw, parsed, suffix)
 	if (parsed.freq === 'MONTHLY') return humanizeMonthly(raw, parsed, suffix)
 	return humanizeYearly(raw, parsed, suffix)
 }
 
-// A task repeats when any of the three recurrence knobs is set. Shared by the icon
-// surfaces so KanbanCard, the list rows and the detail view agree on "repeating"
-// (the design 7.3 icon condition, including the pre-existing mode-1 icon gap fix).
+// A task repeats when any of the three recurrence knobs is set; shared by the icon
+// surfaces (design 7.3) so KanbanCard, list rows and the detail view agree.
 export function isRepeatingTask(task: {repeat_after?: number, repeat_mode?: number, repeat_rule?: string}): boolean {
 	return (task.repeat_after ?? 0) > 0
 		|| task.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH
@@ -476,12 +442,11 @@ export function isRepeatingTask(task: {repeat_after?: number, repeat_mode?: numb
 }
 
 // Translator shape accepted by repeatTooltipContent; the global-scope `t` from
-// useI18n() satisfies it (the project runs vue-i18n without key schema typing).
+// useI18n() satisfies it (vue-i18n runs without key schema typing).
 export type RepeatRuleTranslator = (key: string, named?: Record<string, unknown>, choices?: number) => string
 
 // Tooltip/summary text for the repeat indicator: the humanized rule for rule tasks,
-// the existing legacy summary otherwise (design 7.3). Mirrors the TaskDetailView
-// repeatSummary logic so every surface phrases a task the same way.
+// the legacy summary otherwise (design 7.3); mirrors TaskDetailView repeatSummary.
 export function repeatTooltipContent(task: {repeat_after?: number, repeat_mode?: number, repeat_rule?: string}, t: RepeatRuleTranslator): string {
 	const rule = task.repeat_rule ?? ''
 	if (rule !== '') {
