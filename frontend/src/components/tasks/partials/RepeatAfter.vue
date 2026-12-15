@@ -14,52 +14,20 @@
 					:disabled="disabled || undefined"
 					@change="onPresetChange"
 				>
-					<option value="none">
-						{{ $t('task.repeat.ruleNone') }}
-					</option>
-					<option value="hourly">
-						{{ ruleHours === 1 ? $t('task.repeat.ruleHourly') : $t('task.repeat.ruleEveryHours', {count: ruleHours}) }}
-					</option>
-					<option value="minutely">
-						{{ ruleMinutes === 1 ? $t('task.repeat.ruleMinutely') : $t('task.repeat.ruleEveryMinutes', {count: ruleMinutes}) }}
-					</option>
-					<option value="daily">
-						{{ $t('task.repeat.everyDay') }}
-					</option>
-					<option value="weekly">
-						{{ $t('task.repeat.everyWeek') }}
-					</option>
-					<option value="weeks">
-						{{ $t('task.repeat.ruleEveryWeeks', {count: ruleWeeks}) }}
-					</option>
-					<option value="monthDay">
-						{{ ruleDay === 'last' ? $t('task.repeat.ruleMonthlyLastDay') : $t('task.repeat.ruleMonthlyOnDay', {day: ruleDay}) }}
-					</option>
-					<option value="months">
-						{{ $t('task.repeat.ruleEveryMonths', {count: ruleMonths}) }}
-					</option>
-					<option value="quarterly">
-						{{ $t('task.repeat.ruleQuarterly') }}
-					</option>
-					<option value="semiannual">
-						{{ $t('task.repeat.ruleSemiannual') }}
-					</option>
-					<option value="yearly">
-						{{ $t('task.repeat.ruleYearly') }}
-					</option>
-					<option value="advanced">
-						{{ $t('task.repeat.ruleAdvanced') }}
+					<option
+						v-for="option in presetOptions"
+						:key="option.value"
+						:value="option.value"
+					>
+						{{ option.label }}
 					</option>
 				</select>
 			</div>
 		</div>
 
-		<!--
-			Contextual sub-control for the chosen preset (R4 section 2): the interval
-			rows below are part of the RRULE grammar, not legacy controls - only the
-			selected preset's row is ever visible, so the section stays compact and no
-			legacy "each [N] [unit]" box can coexist with a rule.
-		-->
+		<!-- Contextual sub-control for the chosen preset (R4 §2): only the selected
+			preset's interval row is ever visible, so no legacy "each [N] [unit]" box
+			can coexist with a rule. -->
 		<div
 			v-if="hasIntervalPreset"
 			class="is-flex is-align-items-center mbe-2"
@@ -176,12 +144,9 @@
 			</p>
 		</div>
 
-		<!--
-			Anchor-only mode select (R4 section 1 control 7): Default vs From
-			completion date. Monthly disappeared - a monthly RRULE supersedes it, and
-			once a rule is set the server treats mode 1 like mode 0 (R5.1), so the
-			anchor is orthogonal to frequency.
-		-->
+		<!-- Anchor-only mode select (R4 §1 control 7): Monthly is gone - a monthly
+			RRULE supersedes it and the server treats mode 1 like mode 0 once a rule
+			is set (R5.1), so the anchor is orthogonal to frequency. -->
 		<div class="is-flex is-align-items-center">
 			<label
 				for="repeatMode"
@@ -211,7 +176,7 @@
 </template>
 
 <script setup lang="ts">
-import {computed, ref, watch} from 'vue'
+import {computed, ref, watch, type Ref} from 'vue'
 import {useI18n} from 'vue-i18n'
 
 import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
@@ -247,25 +212,40 @@ const ruleDay = ref<number | 'last'>(1)
 const ruleAdvancedInput = ref('')
 const ruleError = ref('')
 
-const hasIntervalPreset = computed(() =>
-	rulePreset.value === 'hourly'
-	|| rulePreset.value === 'minutely'
-	|| rulePreset.value === 'weeks'
-	|| rulePreset.value === 'months',
-)
+// The four interval presets as one table: each row pairs the live interval ref with
+// its unit label, so the interval row, the unit caption, the param builder and the
+// server-match dispatch all read from one place.
+const INTERVAL_PRESETS: Record<'hourly' | 'minutely' | 'weeks' | 'months', {ref: Ref<number>, unit: string}> = {
+	hourly: {ref: ruleHours, unit: 'task.repeat.ruleUnitHours'},
+	minutely: {ref: ruleMinutes, unit: 'task.repeat.ruleUnitMinutes'},
+	weeks: {ref: ruleWeeks, unit: 'task.repeat.weeks'},
+	months: {ref: ruleMonths, unit: 'task.repeat.ruleUnitMonths'},
+}
 
-const intervalUnitLabel = computed(() => {
-	switch (rulePreset.value) {
-		case 'hourly':
-			return t('task.repeat.ruleUnitHours')
-		case 'minutely':
-			return t('task.repeat.ruleUnitMinutes')
-		case 'weeks':
-			return t('task.repeat.weeks')
-		default:
-			return t('task.repeat.ruleUnitMonths')
-	}
-})
+function intervalPreset(preset: RepeatPreset) {
+	return preset in INTERVAL_PRESETS ? INTERVAL_PRESETS[preset as keyof typeof INTERVAL_PRESETS] : undefined
+}
+
+const hasIntervalPreset = computed(() => intervalPreset(rulePreset.value) !== undefined)
+
+const intervalUnitLabel = computed(() => t(intervalPreset(rulePreset.value)?.unit ?? INTERVAL_PRESETS.months.unit))
+
+// The preset select's options as data: value + live label. The interval-driven
+// labels read the refs directly, so the select re-phrases as the sub-controls change.
+const presetOptions = computed<Array<{value: RepeatPreset, label: string}>>(() => [
+	{value: 'none', label: t('task.repeat.ruleNone')},
+	{value: 'hourly', label: ruleHours.value === 1 ? t('task.repeat.ruleHourly') : t('task.repeat.ruleEveryHours', {count: ruleHours.value})},
+	{value: 'minutely', label: ruleMinutes.value === 1 ? t('task.repeat.ruleMinutely') : t('task.repeat.ruleEveryMinutes', {count: ruleMinutes.value})},
+	{value: 'daily', label: t('task.repeat.everyDay')},
+	{value: 'weekly', label: t('task.repeat.everyWeek')},
+	{value: 'weeks', label: t('task.repeat.ruleEveryWeeks', {count: ruleWeeks.value})},
+	{value: 'monthDay', label: ruleDay.value === 'last' ? t('task.repeat.ruleMonthlyLastDay') : t('task.repeat.ruleMonthlyOnDay', {day: ruleDay.value})},
+	{value: 'months', label: t('task.repeat.ruleEveryMonths', {count: ruleMonths.value})},
+	{value: 'quarterly', label: t('task.repeat.ruleQuarterly')},
+	{value: 'semiannual', label: t('task.repeat.ruleSemiannual')},
+	{value: 'yearly', label: t('task.repeat.ruleYearly')},
+	{value: 'advanced', label: t('task.repeat.ruleAdvanced')},
+])
 
 watch(
 	() => props.modelValue,
@@ -317,29 +297,16 @@ function applyRuleFromServer(rule: string) {
 	const matched = matchPreset(rule)
 	rulePreset.value = matched?.preset ?? 'advanced'
 	if (matched?.interval !== undefined) {
-		if (matched.preset === 'hourly') ruleHours.value = matched.interval
-		else if (matched.preset === 'minutely') ruleMinutes.value = matched.interval
-		else if (matched.preset === 'weeks') ruleWeeks.value = matched.interval
-		else if (matched.preset === 'months') ruleMonths.value = matched.interval
+		const target = intervalPreset(matched.preset)
+		if (target !== undefined) target.ref.value = matched.interval
 	}
 	if (matched?.day !== undefined) ruleDay.value = matched.day
 }
 
 function presetParams() {
-	switch (rulePreset.value) {
-		case 'hourly':
-			return {interval: ruleHours.value}
-		case 'minutely':
-			return {interval: ruleMinutes.value}
-		case 'weeks':
-			return {interval: ruleWeeks.value}
-		case 'months':
-			return {interval: ruleMonths.value}
-		case 'monthDay':
-			return {day: ruleDay.value}
-		default:
-			return {}
-	}
+	if (rulePreset.value === 'monthDay') return {day: ruleDay.value}
+	const target = intervalPreset(rulePreset.value)
+	return target === undefined ? {} : {interval: target.ref.value}
 }
 
 function onPresetChange() {
@@ -358,15 +325,8 @@ function onPresetChange() {
 }
 
 function applyRuleParams() {
-	const preset = rulePreset.value
-	if (
-		preset === 'hourly'
-		|| preset === 'minutely'
-		|| preset === 'weeks'
-		|| preset === 'months'
-		|| preset === 'monthDay'
-	) {
-		applyRule(buildPresetRule(preset, presetParams()))
+	if (rulePreset.value === 'monthDay' || intervalPreset(rulePreset.value) !== undefined) {
+		applyRule(buildPresetRule(rulePreset.value, presetParams()))
 	}
 }
 

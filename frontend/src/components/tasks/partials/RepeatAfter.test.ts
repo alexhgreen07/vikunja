@@ -7,16 +7,11 @@ import langEN from '@/i18n/lang/en.json'
 
 import RepeatAfter from './RepeatAfter.vue'
 
-// Component-level coverage for the RRULE-first recurrence section (R4 design,
-// R5.2): the preset select is the single recurrence control -> canonical rule
-// strings, the contextual sub-control rows (including the new hourly/minutely
-// interval rows), the advanced raw input with its light shape check (sub-daily
-// frequencies accepted since R2), the stored-rule -> preset matching on load,
-// migrate-on-edit conversion of legacy tasks (display-only), and the anchor-only
-// mode select. The legacy controls (quick buttons, the unconditional
-// "each [N] [unit]" box, Monthly mode, the conflict hint) are retired; their
-// removal is pinned below. The pure helpers behind these flows are pinned by
-// helpers/repeatRule.test.ts; this file pins the wiring and the emitted task.
+// Component-level coverage for the RRULE-first recurrence section (R4 design, R5.2):
+// preset select -> canonical rules, the contextual sub-control rows, the advanced
+// input + light shape check, stored-rule -> preset matching, migrate-on-edit
+// (display-only) and the anchor-only mode select; the retired legacy controls are
+// pinned as absent below. Pure helpers: helpers/repeatRule.test.ts; here: wiring.
 function taskOf(overrides: Record<string, unknown> = {}): ITask {
 	return {
 		id: 1,
@@ -54,13 +49,23 @@ function presetValue(wrapper: VueWrapper): string {
 }
 
 describe('RepeatAfter RRULE-first recurrence section', () => {
-	it('emits the canonical quarterly rule and clears the legacy interval when the preset is picked', async () => {
-		const wrapper = mountRepeat(taskOf({repeat_after: 86400}))
+	it.each([
+		['quarterly', 'FREQ=MONTHLY;INTERVAL=3', {repeat_after: 86400}],
+		['weeks', 'FREQ=WEEKLY;INTERVAL=2', {}],
+		['monthDay', 'FREQ=MONTHLY;BYMONTHDAY=1', {}],
+		['hourly', 'FREQ=HOURLY', {}],
+		['minutely', 'FREQ=MINUTELY', {}],
+		// "No recurrence rule" means no recurrence at all in the RRULE-first editor:
+		// a leftover legacy interval would keep the task repeating with no control.
+		['none', '', {repeat_rule: 'FREQ=DAILY', repeat_after: 86400}],
+	])('picking the %s preset emits %s and clears the legacy interval', async (preset, want, overrides) => {
+		const wrapper = mountRepeat(taskOf(overrides))
 
-		await wrapper.get('#repeatRulePreset').setValue('quarterly')
+		await wrapper.get('#repeatRulePreset').setValue(preset)
 
 		const emitted = lastEmitted(wrapper)
-		expect(emitted.repeat_rule).toBe('FREQ=MONTHLY;INTERVAL=3')
+		expect(emitted.repeat_rule).toBe(want)
+		// RRULE-first mutual exclusion: every rule write zeroes the legacy interval.
 		expect(Number(emitted.repeat_after)).toBe(0)
 	})
 
@@ -68,11 +73,8 @@ describe('RepeatAfter RRULE-first recurrence section', () => {
 		const wrapper = mountRepeat(taskOf())
 
 		await wrapper.get('#repeatRulePreset').setValue('weeks')
-		// The preset itself emits with the default interval of 2...
-		expect(lastEmitted(wrapper).repeat_rule).toBe('FREQ=WEEKLY;INTERVAL=2')
-
-		// ...and the contextual interval row (the only number input while the
-		// weeks preset is selected) re-emits on change.
+		// The contextual interval row (the only number input while the weeks
+		// preset is selected) re-emits on change.
 		await wrapper.get('input[type="number"]').setValue(3)
 		expect(lastEmitted(wrapper).repeat_rule).toBe('FREQ=WEEKLY;INTERVAL=3')
 	})
@@ -81,8 +83,6 @@ describe('RepeatAfter RRULE-first recurrence section', () => {
 		const wrapper = mountRepeat(taskOf())
 
 		await wrapper.get('#repeatRulePreset').setValue('monthDay')
-		expect(lastEmitted(wrapper).repeat_rule).toBe('FREQ=MONTHLY;BYMONTHDAY=1')
-
 		// Select order while the day row is open: preset, day, anchor.
 		await wrapper.findAll('select')[1]!.setValue('last')
 		expect(lastEmitted(wrapper).repeat_rule).toBe('FREQ=MONTHLY;BYMONTHDAY=-1')
@@ -92,14 +92,10 @@ describe('RepeatAfter RRULE-first recurrence section', () => {
 		const wrapper = mountRepeat(taskOf())
 
 		await wrapper.get('#repeatRulePreset').setValue('hourly')
-		expect(lastEmitted(wrapper).repeat_rule).toBe('FREQ=HOURLY')
-
 		await wrapper.get('input[type="number"]').setValue(3)
 		expect(lastEmitted(wrapper).repeat_rule).toBe('FREQ=HOURLY;INTERVAL=3')
 
 		await wrapper.get('#repeatRulePreset').setValue('minutely')
-		expect(lastEmitted(wrapper).repeat_rule).toBe('FREQ=MINUTELY')
-
 		await wrapper.get('input[type="number"]').setValue(30)
 		expect(lastEmitted(wrapper).repeat_rule).toBe('FREQ=MINUTELY;INTERVAL=30')
 	})
@@ -162,18 +158,22 @@ describe('RepeatAfter RRULE-first recurrence section', () => {
 		expect(lastEmitted(wrapper).repeat_rule).toBe('')
 	})
 
-	it('converts a legacy interval task on load through the shared mapping, display-only', () => {
-		const daily = mountRepeat(taskOf({repeat_after: 86400}))
-		expect(presetValue(daily)).toBe('daily')
+	it.each([
+		[{repeat_after: 86400}, 'daily', ''],
+		[{repeat_after: 3600}, 'hourly', ''],
+		// SECONDLY has no dropdown preset (R4: advanced escape hatch + the shape
+		// migrated sub-minute tasks display in); bare MONTHLY has none either, so
+		// both surface in the advanced input - never silently dropped.
+		[{repeat_after: 90}, 'advanced', 'FREQ=SECONDLY;INTERVAL=90'],
+		[{repeat_mode: 1, repeat_after: 0, due_date: ''}, 'advanced', 'FREQ=MONTHLY'],
+	])('converts legacy %j to the %s preset on load, display-only', (overrides, preset, advanced) => {
+		const wrapper = mountRepeat(taskOf(overrides))
+		expect(presetValue(wrapper)).toBe(preset)
 		// Migrate-on-edit is display-only: opening the editor never writes.
-		expect(daily.emitted('update:modelValue')).toBeUndefined()
-
-		const hourly = mountRepeat(taskOf({repeat_after: 3600}))
-		expect(presetValue(hourly)).toBe('hourly')
-
-		const secondly = mountRepeat(taskOf({repeat_after: 90}))
-		expect(presetValue(secondly)).toBe('advanced')
-		expect((secondly.get('input[type="text"]').element as HTMLInputElement).value).toBe('FREQ=SECONDLY;INTERVAL=90')
+		expect(wrapper.emitted('update:modelValue')).toBeUndefined()
+		if (advanced !== '') {
+			expect((wrapper.get('input[type="text"]').element as HTMLInputElement).value).toBe(advanced)
+		}
 	})
 
 	it('converts a legacy monthly task on load: day preset, Default anchor, no emit', async () => {
@@ -193,14 +193,6 @@ describe('RepeatAfter RRULE-first recurrence section', () => {
 		expect(Number(emitted.repeat_after)).toBe(0)
 	})
 
-	it('maps a legacy monthly task without a due date to plain FREQ=MONTHLY', () => {
-		// Bare MONTHLY has no dropdown preset (the grammar pins that), so it
-		// surfaces in the advanced input - never silently dropped.
-		const wrapper = mountRepeat(taskOf({repeat_mode: 1, repeat_after: 0, due_date: ''}))
-		expect(presetValue(wrapper)).toBe('advanced')
-		expect((wrapper.get('input[type="text"]').element as HTMLInputElement).value).toBe('FREQ=MONTHLY')
-	})
-
 	it('offers only the two anchor options (Monthly is gone)', () => {
 		const wrapper = mountRepeat(taskOf({repeat_rule: 'FREQ=DAILY'}))
 
@@ -217,19 +209,6 @@ describe('RepeatAfter RRULE-first recurrence section', () => {
 		const emitted = lastEmitted(wrapper)
 		expect(Number(emitted.repeat_mode)).toBe(2)
 		expect(emitted.repeat_rule).toBe('FREQ=DAILY')
-	})
-
-	it('clears the rule and the legacy interval when "no recurrence rule" is picked', async () => {
-		const wrapper = mountRepeat(taskOf({repeat_rule: 'FREQ=DAILY', repeat_after: 86400}))
-
-		await wrapper.get('#repeatRulePreset').setValue('none')
-
-		const emitted = lastEmitted(wrapper)
-		// "No recurrence rule" means no recurrence at all in the RRULE-first
-		// editor: a leftover legacy interval would keep the task repeating with
-		// no visible control.
-		expect(emitted.repeat_rule).toBe('')
-		expect(Number(emitted.repeat_after)).toBe(0)
 	})
 
 	it('retires the legacy controls (no quick buttons, no legacy each box)', () => {
