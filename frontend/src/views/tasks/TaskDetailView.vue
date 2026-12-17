@@ -925,8 +925,6 @@ const repeatSummary = computed(() => {
 	if (!isSet.value.repeatAfter) {
 		return t('misc.notSet')
 	}
-	// Shared with the icon tooltips (KanbanCard, list rows) so every surface phrases
-	// a repeating task the same way; covers the RRULE grammar plus the legacy path.
 	return repeatTooltipContent(task.value, t)
 })
 

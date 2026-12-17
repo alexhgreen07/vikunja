@@ -213,9 +213,6 @@ const isOverdue = computed(() => (
 
 const showUpdated = computed(() => authStore.settings.frontend_settings.show_kanban_card_updated)
 
-// The repeat icon covers all three recurrence knobs (rule, legacy interval, legacy
-// monthly mode) and carries the #1369 hover tooltip: the humanized rule for rule
-// tasks, the legacy summary otherwise (design 7.3).
 const showRepeatIcon = computed(() => isRepeatingTask(props.task))
 const repeatTooltip = computed(() => repeatTooltipContent(props.task, t))
 

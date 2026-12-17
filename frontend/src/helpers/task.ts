@@ -168,12 +168,6 @@ export function buildQuickAddTask(
 		due_date: dueDate,
 		priority: parsed.priority ?? 0,
 		assignees: assignees.map(({match: _match, ...user}) => user),
-		// RRULE-first (R4 section 5): quick-add writes repeat_rule directly instead of
-		// the legacy repeat_after seconds, so both creation surfaces share one
-		// recurrence concept. Monthly maps to FREQ=MONTHLY and no longer sets
-		// repeat_mode=1 - the rule carries the semantics ("Monthly disappears" as an
-		// anchor). Sub-daily quick-add (hourly) is safe: the R5.1 validator lift allows
-		// all seven RFC frequencies server-side.
 		repeat_rule: repeatsToRule(parsed.repeats),
 		repeat_after: 0,
 		repeat_mode: TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT,
