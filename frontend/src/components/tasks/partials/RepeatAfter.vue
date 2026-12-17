@@ -25,9 +25,6 @@
 			</div>
 		</div>
 
-		<!-- Contextual sub-control for the chosen preset (R4 §2): only the selected
-			preset's interval row is ever visible, so no legacy "each [N] [unit]" box
-			can coexist with a rule. -->
 		<div
 			v-if="hasIntervalPreset"
 			class="is-flex is-align-items-center mbe-2"
@@ -144,9 +141,6 @@
 			</p>
 		</div>
 
-		<!-- Anchor-only mode select (R4 §1 control 7): Monthly is gone - a monthly
-			RRULE supersedes it and the server treats mode 1 like mode 0 once a rule
-			is set (R5.1), so the anchor is orthogonal to frequency. -->
 		<div class="is-flex is-align-items-center">
 			<label
 				for="repeatMode"
@@ -199,10 +193,6 @@ const {t} = useI18n({useScope: 'global'})
 
 const task = ref<ITask>(createTaskDraft())
 
-// RRULE-first recurrence state (R4 design): the preset select is the single
-// recurrence control and drives task.repeat_rule; the legacy repeat_after/repeat_mode
-// edit controls are gone (migrate-on-edit conversion below keeps old tasks visible
-// through the rule concept). The anchor select is the only mode surface left.
 const rulePreset = ref<RepeatPreset>('none')
 const ruleHours = ref(1)
 const ruleMinutes = ref(1)
@@ -212,9 +202,6 @@ const ruleDay = ref<number | 'last'>(1)
 const ruleAdvancedInput = ref('')
 const ruleError = ref('')
 
-// The four interval presets as one table: each row pairs the live interval ref with
-// its unit label, so the interval row, the unit caption, the param builder and the
-// server-match dispatch all read from one place.
 const INTERVAL_PRESETS: Record<'hourly' | 'minutely' | 'weeks' | 'months', {ref: Ref<number>, unit: string}> = {
 	hourly: {ref: ruleHours, unit: 'task.repeat.ruleUnitHours'},
 	minutely: {ref: ruleMinutes, unit: 'task.repeat.ruleUnitMinutes'},
@@ -230,8 +217,6 @@ const hasIntervalPreset = computed(() => intervalPreset(rulePreset.value) !== un
 
 const intervalUnitLabel = computed(() => t(intervalPreset(rulePreset.value)?.unit ?? INTERVAL_PRESETS.months.unit))
 
-// The preset select's options as data: value + live label. The interval-driven
-// labels read the refs directly, so the select re-phrases as the sub-controls change.
 const presetOptions = computed<Array<{value: RepeatPreset, label: string}>>(() => [
 	{value: 'none', label: t('task.repeat.ruleNone')},
 	{value: 'hourly', label: ruleHours.value === 1 ? t('task.repeat.ruleHourly') : t('task.repeat.ruleEveryHours', {count: ruleHours.value})},
@@ -252,12 +237,6 @@ watch(
 	(value) => {
 		if (!value) return
 		task.value = {...value}
-		// Migrate-on-edit (R4 section 4): a task whose recurrence still lives in the
-		// legacy fields is converted client-side to its equivalent RRULE so the editor
-		// only ever shows the rule concept. The conversion is display-only - nothing
-		// is emitted until the user touches a recurrence control, so merely opening
-		// the editor never writes to the server; the server-side backfill migration
-		// covers tasks this editor never touches (reversible dual-write strategy b).
 		const wasMonthlyMode = task.value.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH
 		const converted = legacyTaskToRule({
 			repeat_after: task.value.repeat_after,
@@ -267,15 +246,9 @@ watch(
 		})
 		if ((task.value.repeat_rule ?? '') === '' && converted !== '') {
 			task.value.repeat_rule = converted
-			// Mutual exclusion: the converted rule supersedes the legacy interval, so
-			// the local model zeroes it (applyRule does the same on every rule write).
 			task.value.repeat_after = 0
 		}
 		if (wasMonthlyMode) {
-			// Monthly has no anchor option anymore (R4 control 7). With a rule set the
-			// server treats mode 1 exactly like mode 0 (R5.1 Fix A), so normalizing the
-			// display to Default changes no behavior; without a rule the conversion
-			// above always produced one, so mode 1 never survives a load unconverted.
 			task.value.repeat_mode = TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT
 		}
 		applyRuleFromServer(task.value.repeat_rule ?? '')
@@ -316,8 +289,6 @@ function onPresetChange() {
 		return
 	}
 	if (rulePreset.value === 'advanced') {
-		// Reveal the raw input pre-filled with the current rule; nothing is sent
-		// until the user commits a value that passes the light shape check.
 		ruleAdvancedInput.value = task.value.repeat_rule ?? ''
 		return
 	}
@@ -333,12 +304,7 @@ function applyRuleParams() {
 function applyRule(rule: string) {
 	if (!task.value) return
 	task.value.repeat_rule = rule
-	// RRULE-first mutual exclusion (R4 section 1): the legacy controls are gone, so
-	// any change in this section owns the full recurrence state. A set rule supersedes
-	// the legacy fields server-side (R5.1), and an empty rule means no recurrence at
-	// all - a leftover legacy interval would keep the task repeating with no visible
-	// control. The migration backfill keeps the server-side legacy value for tasks
-	// this editor never touches (strategy b rollback fallback).
+	// This section owns the full recurrence state: a leftover repeat_after would keep the task repeating with no visible control.
 	task.value.repeat_after = 0
 	if (task.value.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH) {
 		task.value.repeat_mode = TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT
@@ -353,10 +319,6 @@ function onAdvancedRuleChange() {
 		applyRule('')
 		return
 	}
-	// Light client-side shape check only; the server's validation is the truth and
-	// its error messages surface through the mutation error handling. Sub-daily
-	// frequencies (HOURLY/MINUTELY/SECONDLY) pass since R2; the advanced input is
-	// where SECONDLY lives (no dropdown preset).
 	if (quickRuleCheck(raw) !== null) {
 		ruleError.value = t('task.repeat.ruleShapeError')
 		return
@@ -366,8 +328,6 @@ function onAdvancedRuleChange() {
 }
 
 function onModeChange() {
-	// Anchor-only switch (Default vs From completion date); the rule, if any,
-	// travels with the task. Monthly is gone, so there is no conflict to guard.
 	emit('update:modelValue', task.value)
 }
 </script>
