@@ -1,9 +1,8 @@
 import type {Bucket, ProjectView, Task, TaskReminder, User} from '@/client/generated'
-import {REPEAT_TYPES, type IRepeatAfter} from '@/types/IRepeatAfter'
 import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
 import {REMINDER_PERIOD_RELATIVE_TO_TYPES} from '@/types/IReminderPeriodRelativeTo'
-import {secondsToPeriod, periodToSeconds} from '@/helpers/time/period'
 import {getDateWithTime} from '@/helpers/time/getDateWithTime'
+import {repeatsToRule} from '@/helpers/repeatRule'
 import {cleanupItemText, PREFIXES, type ParsedTaskText, type PrefixMode} from '@/modules/quickAddMagic'
 
 export function createTaskDraft(data: Partial<Task> = {}) {
@@ -25,6 +24,7 @@ export function createTaskDraft(data: Partial<Task> = {}) {
 		bucket_id: data.bucket_id ?? 0,
 		repeat_after: data.repeat_after ?? 0,
 		repeat_mode: data.repeat_mode ?? 0,
+		repeat_rule: data.repeat_rule ?? '',
 		percent_done: data.percent_done ?? 0,
 		hex_color: data.hex_color ?? '',
 		is_favorite: data.is_favorite ?? false,
@@ -59,17 +59,6 @@ export function parseTaskRef(ref: string): {project: string, index: number} | nu
 export function getHexColor(color?: string): string | undefined {
 	if (!color || color === '#') return undefined
 	return color.startsWith('#') ? color : `#${color}`
-}
-
-export function parseRepeatAfter(seconds = 0): IRepeatAfter {
-	const {unit, amount} = secondsToPeriod(seconds)
-	return {type: unit, amount}
-}
-
-// Nested related tasks are plain API objects, so repeat arrives as a parsed object, raw seconds, or not at all.
-export function repeatAfterToSeconds(repeat?: number | IRepeatAfter | null): number {
-	if (typeof repeat === 'number') return repeat
-	return repeat?.amount ? periodToSeconds(repeat.amount, repeat.type) : 0
 }
 
 export function mergeTask(task: Task, updated: Task): Task {
@@ -179,10 +168,9 @@ export function buildQuickAddTask(
 		due_date: dueDate,
 		priority: parsed.priority ?? 0,
 		assignees: assignees.map(({match: _match, ...user}) => user),
-		repeat_after: repeatAfterToSeconds(parsed.repeats),
-		repeat_mode: parsed.repeats?.type === REPEAT_TYPES.Months && parsed.repeats.amount === 1
-			? TASK_REPEAT_MODES.REPEAT_MODE_MONTH
-			: TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT,
+		repeat_rule: repeatsToRule(parsed.repeats),
+		repeat_after: 0,
+		repeat_mode: TASK_REPEAT_MODES.REPEAT_MODE_DEFAULT,
 		reminders: buildDefaultRemindersForQuickAdd(defaults, dueDate),
 	})
 }

@@ -332,6 +332,10 @@ describe('TaskDetailView property sidebar', () => {
 		[{repeat_after: 0, repeat_mode: 1}, 'task.repeat.monthly'],
 		[{repeat_after: 604800, repeat_mode: 2}, 'task.repeat.summary.fromCurrentDate:{"interval":"task.repeat.summary.weeks:{\\"count\\":1}"}'],
 		[{repeat_after: 0, repeat_mode: 2}, 'task.repeat.fromCurrentDate'],
+		// RRULE tasks (P5): the summary humanizes the stored rule; mode 2 wraps
+		// it in the from-completion-date phrase like the legacy path.
+		[{repeat_rule: 'FREQ=MONTHLY;INTERVAL=3', repeat_mode: 0}, 'Every 3 months'],
+		[{repeat_rule: 'FREQ=WEEKLY;BYDAY=MO', repeat_mode: 2}, 'task.repeat.summary.fromCurrentDate:{"interval":"Every Monday"}'],
 	])('summarizes repeat settings %o as %s', async (repeat, summary) => {
 		serve(repeat)
 		const wrapper = await mountDetail(1, {stubs: renderButtons})

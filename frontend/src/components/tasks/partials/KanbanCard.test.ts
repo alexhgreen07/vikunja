@@ -158,6 +158,17 @@ describe('KanbanCard', () => {
 		expect(wrapper.emitted('taskCompletedRecurring')).toHaveLength(1)
 	})
 
+	it('labels the repeat icon with the humanized rule on a rule task', async () => {
+		// P5: the icon condition covers repeat_rule and the tooltip carries the
+		// humanized rule (the #1369 hover ask), not the legacy summary.
+		const ruleTask = normalizeTask({id: 10, project_id: 1, title: 'Quarterly review', done: false, repeat_rule: 'FREQ=MONTHLY;INTERVAL=3'})
+		const wrapper = mountCard(ruleTask)
+
+		const icon = wrapper.findAll('span.icon[role="img"]').find(candidate => candidate.attributes('aria-label') === 'Every 3 months')
+		expect(icon, 'expected a repeat icon labelled with the humanized rule').toBeTruthy()
+		expect(icon!.attributes('data-tooltip')).toBe('Every 3 months')
+	})
+
 	it('does not load the cover while the card is off screen', async () => {
 		const wrapper = mountCard(taskWithCover)
 		await scrollCard(false)
