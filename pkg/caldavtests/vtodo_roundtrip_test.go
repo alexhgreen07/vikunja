@@ -240,7 +240,6 @@ func TestVTodoRRuleRoundTrip(t *testing.T) {
 	}
 
 	t.Run("RRULE FREQ=DAILY round-trips", func(t *testing.T) {
-		t.Skip("Known limitation: Vikunja does not round-trip RRULE via CalDAV")
 		vtodo := NewVTodo("rt-rrule-daily", "Daily Repeat").
 			Due(time.Date(2024, 6, 1, 9, 0, 0, 0, time.UTC)).
 			Rrule("FREQ=DAILY;INTERVAL=1").
@@ -253,7 +252,6 @@ func TestVTodoRRuleRoundTrip(t *testing.T) {
 	})
 
 	t.Run("RRULE FREQ=WEEKLY round-trips", func(t *testing.T) {
-		t.Skip("Known limitation: Vikunja only supports DAILY repeat mode, WEEKLY is not round-tripped")
 		vtodo := NewVTodo("rt-rrule-weekly", "Weekly Repeat").
 			Due(time.Date(2024, 6, 1, 9, 0, 0, 0, time.UTC)).
 			Rrule("FREQ=WEEKLY;INTERVAL=2").
@@ -266,7 +264,6 @@ func TestVTodoRRuleRoundTrip(t *testing.T) {
 	})
 
 	t.Run("RRULE FREQ=MONTHLY round-trips", func(t *testing.T) {
-		t.Skip("Known limitation: Vikunja only supports DAILY repeat mode, MONTHLY is not round-tripped")
 		vtodo := NewVTodo("rt-rrule-monthly", "Monthly Repeat").
 			Due(time.Date(2024, 6, 15, 9, 0, 0, 0, time.UTC)).
 			Rrule("FREQ=MONTHLY;BYMONTHDAY=15").

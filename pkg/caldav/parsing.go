@@ -28,6 +28,7 @@ import (
 	"code.vikunja.io/api/pkg/config"
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/models"
+	"code.vikunja.io/api/pkg/recurrence"
 	"code.vikunja.io/api/pkg/utils"
 
 	ics "github.com/arran4/golang-ical"
@@ -246,6 +247,7 @@ func taskTodo(t *models.Task) *Todo {
 		Duration:    duration,
 		RepeatAfter: t.RepeatAfter,
 		RepeatMode:  t.RepeatMode,
+		RepeatRule:  t.RepeatRule,
 		Alarms:      alarms,
 		Relations:   relations,
 	}
@@ -448,6 +450,20 @@ func ParseTaskFromVTODO(content string) (todo *ParsedTodo, err error) {
 		EndDate:     endDate,
 		DoneAt:      caldavTimeToTimestamp(task["COMPLETED"]),
 		HexColor:    hexColor,
+	}
+
+	// An RRULE on the VTODO becomes the task's repeat_rule (design 6.2):
+	// the same Validate that guards user input normalizes it to the stored
+	// canonical form, so export -> import -> export is a fixed point. An
+	// invalid rule is ignored (logged) so a bad rule cannot sink a whole
+	// VTODO; RDATE/EXDATE/EXRULE stay unsupported in v1 and are ignored
+	// like any property Vikunja does not map.
+	if rruleProp, ok := task["RRULE"]; ok {
+		if normalized, err := recurrence.Validate(rruleProp.Value); err != nil {
+			log.Debugf("[CALDAV] Ignoring invalid RRULE on VTODO %q: %v", uidValue, err)
+		} else {
+			vTask.RepeatRule = normalized
+		}
 	}
 
 	for _, c := range relations {

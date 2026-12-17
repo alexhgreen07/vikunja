@@ -23,6 +23,7 @@ import (
 
 	"code.vikunja.io/api/pkg/log"
 	"code.vikunja.io/api/pkg/models"
+	"code.vikunja.io/api/pkg/recurrence"
 	"code.vikunja.io/api/pkg/richtext"
 	"code.vikunja.io/api/pkg/user"
 	"code.vikunja.io/api/pkg/utils"
@@ -68,6 +69,7 @@ type Todo struct {
 	Duration    time.Duration
 	RepeatAfter int64
 	RepeatMode  models.TaskRepeatMode
+	RepeatRule  string
 	Alarms      []Alarm
 
 	Created time.Time
@@ -100,7 +102,7 @@ func todoDates(t *Todo) TodoDates {
 		End:     rendered(t.End),
 		Due:     rendered(t.DueDate),
 		Created: rendered(t.Created),
-		Repeats: t.RepeatAfter > 0 || t.RepeatMode == models.TaskRepeatModeMonth,
+		Repeats: t.RepeatRule != "" || t.RepeatAfter > 0 || t.RepeatMode == models.TaskRepeatModeMonth,
 	}
 	// A reopened repeating task keeps done_at; a COMPLETED would have clients complete it again.
 	if t.Done {
@@ -211,28 +213,6 @@ func formatDuration(duration time.Duration) string {
 		strconv.FormatInt(seconds, 10) + `S`
 }
 
-func getRruleFromInterval(interval int64) (freq string, newInterval int64) {
-	const (
-		minute = 60
-		hour   = minute * 60
-		day    = hour * 24
-		week   = day * 7
-	)
-
-	switch {
-	case interval%week == 0:
-		return "WEEKLY", interval / week
-	case interval%day == 0:
-		return "DAILY", interval / day
-	case interval%hour == 0:
-		return "HOURLY", interval / hour
-	case interval%minute == 0:
-		return "MINUTELY", interval / minute
-	default:
-		return "SECONDLY", interval
-	}
-}
-
 // ParseTodos returns a caldav vcalendar string with todos.
 func ParseTodos(config *Config, todos []*Todo) string {
 	var b strings.Builder
@@ -312,13 +292,23 @@ PRIORITY:` + strconv.Itoa(mapPriorityToCaldav(t.Priority)))
 		}
 
 		if dates.Repeats {
-			if t.RepeatMode == models.TaskRepeatModeMonth {
+			switch {
+			case t.RepeatRule != "":
+				// A stored rule exports verbatim (design 6.1): import runs the
+				// same Validate, so export -> import -> export is a fixed point.
+				b.WriteString(`
+RRULE:` + t.RepeatRule)
+			case t.RepeatMode == models.TaskRepeatModeMonth:
 				b.WriteString(`
 RRULE:FREQ=MONTHLY;BYMONTHDAY=` + t.DueDate.Format("02")) // Day of the month
-			} else {
-				freq, interval := getRruleFromInterval(t.RepeatAfter)
+			default:
+				// The legacy interval maps through the shared recurrence helper
+				// (R3 §2 single source of truth): the backfill migration writes
+				// the same string, so export -> import -> export stays a fixed
+				// point for migrated tasks too (R2 round-trip hole fixed by the
+				// sub-daily validator lift: HOURLY/MINUTELY/SECONDLY now import).
 				b.WriteString(`
-RRULE:FREQ=` + freq + `;INTERVAL=` + strconv.FormatInt(interval, 10))
+RRULE:` + recurrence.LegacyIntervalToRRule(t.RepeatAfter))
 			}
 		}
 
