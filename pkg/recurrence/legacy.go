@@ -18,15 +18,6 @@ package recurrence
 
 import "strconv"
 
-// LegacyIntervalToRRule maps a legacy repeat_after interval (seconds) to the
-// equivalent RRULE string. Single source of truth shared by the CalDAV legacy
-// export and the repeat_rule backfill migration (R3 §2), keeping
-// export -> import -> export a fixed point. Precedence mirrors the historical
-// caldav getRruleFromInterval (week, day, hour, minute, second): every value
-// in 1..MaxTaskRepeatAfterSeconds maps to an exactly-equivalent INTERVAL-only
-// rule (R1 totality: 27 boundary + 20000 random samples, 0 mismatches);
-// sub-minute/non-divisible values land on SECONDLY (R2 validator lift) for
-// 100% legacy coverage. Non-positive -> "" (migration predicate excludes).
 func LegacyIntervalToRRule(seconds int64) string {
 	const (
 		minute = 60

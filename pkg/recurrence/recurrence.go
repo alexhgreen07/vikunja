@@ -14,13 +14,7 @@
 // You should have received a copy of the GNU Affero General Public License
 // along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-// Package recurrence validates, normalizes and expands RFC 5545 RRULE
-// recurrence strings for tasks.
-//
-// All contact with the RRULE parsing library lives in this package so the
-// backend can be swapped without touching any call sites. The canonical
-// string returned by Validate is what Vikunja stores and serves; feeding it
-// back into Validate is a fixed point.
+// Package recurrence validates, normalizes and expands RFC 5545 RRULE recurrence strings for tasks.
 package recurrence
 
 import (
@@ -33,23 +27,11 @@ import (
 )
 
 const (
-	// MaxRuleLength caps the size of a stored rule in characters. Rules are
-	// short in practice; the cap bounds parser work and storage.
-	MaxRuleLength = 1024
-
-	// MaxBydayOrdinal is the largest accepted |ordinal| in a BYDAY part.
-	// RFC 5545 restricts ordinals to +1..+5 / -1..-5; larger values can
-	// never occur predictably (and crashed older library versions).
-	MaxBydayOrdinal = 5
-
-	// MaxByeasterOffset is the largest accepted |offset| in a BYEASTER
-	// part; anything beyond a year can never match an Easter date.
+	MaxRuleLength     = 1024
+	MaxBydayOrdinal   = 5
 	MaxByeasterOffset = 366
 )
 
-// ErrInvalidRRule represents an RRULE string Vikunja rejects. Reason carries
-// a user-presentable explanation (parser messages included) safe to surface
-// in an API error.
 type ErrInvalidRRule struct {
 	Rule   string
 	Reason string
@@ -66,33 +48,11 @@ func (err ErrInvalidRRule) Error() string {
 	return fmt.Sprintf("Invalid RRULE %q: %s", err.Rule, err.Reason)
 }
 
-// Validate checks a rule string against the RFC 5545 grammar plus the
-// Vikunja-level restrictions for task recurrence, and returns the canonical
-// normalized form to store.
-//
-// All seven RFC 5545 frequencies are allowed (DAILY, WEEKLY, MONTHLY,
-// YEARLY plus HOURLY, MINUTELY, SECONDLY): every legacy repeat_after
-// interval maps to a sub-daily frequency (LegacyIntervalToRRule), so any
-// repeating task is expressible as a rule (R2 decision 1). Restrictions
-// beyond the grammar: no DTSTART (the due date anchors the recurrence),
-// single line, BYDAY ordinals and BYEASTER offsets range-checked.
-//
-// The RFC 5545 section 3.3.10 combination rules (a numbered BYDAY needs
-// FREQ=MONTHLY or YEARLY, BYWEEKNO only with YEARLY, BYYEARDAY not with
-// DAILY/WEEKLY/MONTHLY, BYMONTHDAY not with WEEKLY, BYSETPOS needs a
-// companion BY part) are enforced by the strict parser and pinned as
-// regressions by recurrence_test.go (design 4.3).
-//
-// An empty string is not a valid rule; callers treat it as "no rule" before
-// reaching Validate.
 func Validate(rule string) (string, error) {
 	_, normalized, err := validateAndParse(rule)
 	return normalized, err
 }
 
-// validateAndParse runs every Validate check and returns the parsed rule
-// together with its canonical normalized form; Validate and NextAfter share
-// it so the grammar authority stays single (design 4.3).
 func validateAndParse(rule string) (*rr.RRule, string, error) {
 	if utf8.RuneCountInString(rule) > MaxRuleLength {
 		return nil, "", ErrInvalidRRule{Rule: rule, Reason: fmt.Sprintf("a rule may be at most %d characters long", MaxRuleLength)}
@@ -131,7 +91,5 @@ func validateAndParse(rule string) (*rr.RRule, string, error) {
 		}
 	}
 
-	// Canonical form: fixed part order, signed BYDAY ordinals, date-only
-	// UNTIL normalized to UTC midnight, no "RRULE:" prefix, no DTSTART.
 	return parsed, parsed.String(), nil
 }
