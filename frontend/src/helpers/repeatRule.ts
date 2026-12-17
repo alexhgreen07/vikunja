@@ -2,17 +2,8 @@ import {secondsToPeriod} from '@/helpers/time/period'
 import {TASK_REPEAT_MODES} from '@/types/IRepeatMode'
 import type {IRepeatAfter} from '@/types/IRepeatAfter'
 
-// Client-side companion to the backend pkg/recurrence.Validate (P1 design 3.4/7.x,
-// epic task 3322): the server owns rule validity, canonical part order and
-// normalization; these helpers build preset rules (already canonical, P2 corpus),
-// phrase them for tooltips, and run the light client shape check (design 7.2). The
-// sub-daily frequency set and the legacy mapping ports are documented at their defs.
-
 export const REPEAT_RULE_MAX_LENGTH = 1024
 
-// R2 ruling: the full RFC 5545 frequency set, sub-daily included. SECONDLY stays out
-// of the dropdown presets (advanced-input escape hatch + how migrated sub-minute
-// tasks display); it is valid here so the advanced input and the humanizer accept it.
 export const ALLOWED_RULE_FREQUENCIES = ['DAILY', 'WEEKLY', 'MONTHLY', 'YEARLY', 'HOURLY', 'MINUTELY', 'SECONDLY'] as const
 
 export type RepeatPreset =
@@ -62,10 +53,8 @@ const MONTH_NAMES = [
 
 const ORDINAL_WORDS = ['', 'first', 'second', 'third', 'fourth', 'fifth']
 
-// Keys the humanizer knows how to phrase; anything else forces the raw fallback.
 const PHRASABLE_KEYS = new Set(['FREQ', 'INTERVAL', 'WKST', 'BYMONTH', 'BYMONTHDAY', 'BYDAY', 'BYSETPOS', 'COUNT', 'UNTIL'])
 
-// Keys that never change the phrase or the preset shape.
 const NEUTRAL_KEYS = new Set(['FREQ', 'INTERVAL', 'WKST'])
 
 const SUFFIX_KEYS = new Set(['COUNT', 'UNTIL'])
@@ -80,12 +69,7 @@ export function stripRulePrefix(rule: string): string {
 	return rule.trim().replace(/^RRULE:/i, '').trim()
 }
 
-// The light client-side shape check (design 7.2): a short machine reason for
-// tests/logs, or null. Deeper validity is the server's job; out-of-band rules
-// surface through the API's own error messages.
 export function quickRuleCheck(rule: string): string | null {
-	// Newline check runs on the raw input: stripRulePrefix trims, which would
-	// otherwise hide the trailing-newline class the server rejects (P2 corpus).
 	if (/[\r\n]/.test(rule)) return 'must be a single line'
 	const candidate = stripRulePrefix(rule)
 	if (candidate === '') return 'empty'
@@ -97,9 +81,6 @@ export function quickRuleCheck(rule: string): string | null {
 	return null
 }
 
-// The floor differs by preset family: standard presets start at INTERVAL=2; sub-daily
-// presets carry INTERVAL=1 as their bare form (the canonical collapse the
-// weekly/daily presets use), so their range starts at 1.
 function clampInterval(value: number | undefined, floor: number): number {
 	if (value === undefined || !Number.isFinite(value)) return floor
 	return Math.min(99, Math.max(floor, Math.trunc(value)))
@@ -110,8 +91,6 @@ function clampDay(value?: number | 'last'): number {
 	return Math.min(31, Math.max(1, Math.trunc(value)))
 }
 
-// Builds the rule string for a preset; every output is already in the server's
-// canonical part order, so a saved preset round-trips byte-identically.
 export function buildPresetRule(preset: RepeatPreset, options: {interval?: number, day?: number | 'last'} = {}): string {
 	switch (preset) {
 		case 'daily':
@@ -171,8 +150,6 @@ function parseRuleParts(rule: string): ParsedRule | null {
 	return {freq, interval, parts}
 }
 
-// The BY*/other keys that shape the phrase or the preset; FREQ, INTERVAL, WKST,
-// COUNT and UNTIL do not (COUNT/UNTIL become suffixes, WKST is ignored).
 function shapingKeys(parsed: ParsedRule): string[] {
 	return [...parsed.parts.keys()].filter(key => !NEUTRAL_KEYS.has(key) && !SUFFIX_KEYS.has(key))
 }
@@ -192,8 +169,6 @@ function matchMonthDay(day: string | undefined, interval: number): PresetMatch {
 	return {preset: 'advanced'}
 }
 
-// Maps a stored rule onto the preset select; valid rules outside the preset
-// grammar match {preset: 'advanced'}, null only for empty/unparseable input.
 export function matchPreset(rule: string): PresetMatch | null {
 	const parsed = parseRuleParts(rule)
 	if (!parsed) return null
@@ -214,13 +189,9 @@ export function matchPreset(rule: string): PresetMatch | null {
 				return {preset: 'hourly', interval}
 			case 'MINUTELY':
 				return {preset: 'minutely', interval}
-			// SECONDLY has no dropdown preset (R4: advanced-input escape hatch);
-			// it falls through to the advanced match below.
 		}
 	}
 
-	// Only the single "monthly on day D" shape has a BY-part preset; every other
-	// BY combination (weekday lists, ordinals, anniversaries, combos) stays advanced.
 	if (shaping.length !== 1 || freq !== 'MONTHLY' || shaping[0] !== 'BYMONTHDAY') return {preset: 'advanced'}
 	return matchMonthDay(parsed.parts.get('BYMONTHDAY'), interval)
 }
@@ -251,10 +222,6 @@ interface BydayPhrase {
 	allOrdinal: boolean,
 }
 
-// Phrases a BYDAY value: plain weekdays ("Monday", "Monday, Wednesday and Friday")
-// or ordinals ("second Monday", "last Sunday", "second-to-last Monday"). Returns
-// null for anything not phraseable (unknown weekday, out-of-range ordinal, mixed
-// plain+ordinal lists).
 function phraseByday(byday: string): BydayPhrase | null {
 	const items = byday.split(',').map(item => item.trim()).filter(item => item !== '')
 	if (items.length === 0) return null
@@ -283,7 +250,6 @@ function phraseByday(byday: string): BydayPhrase | null {
 			return null
 		}
 	}
-	// Mixed plain+ordinal lists read awkwardly; leave those to the raw fallback.
 	if (hasPlain && hasOrdinal) return null
 	return {items: phrases, allOrdinal: hasOrdinal}
 }
@@ -298,7 +264,6 @@ function formatUntil(value: string): string | null {
 	return `${month} ${day}, ${match[1]}`
 }
 
-// The COUNT/UNTIL tail shared by every frequency; null when either is unphrasable.
 function ruleSuffix(parts: Map<string, string>): string | null {
 	let suffix = ''
 	const count = parts.get('COUNT')
@@ -321,7 +286,6 @@ function humanizeBysetpos(raw: string, parsed: ParsedRule, suffix: string): stri
 	const byday = parts.get('BYDAY')
 	const position = Number(parts.get('BYSETPOS'))
 	const weekdays = byday === undefined ? [] : byday.split(',').map(item => item.trim()).filter(item => item !== '')
-	// BYSETPOS is only phrased for the first/last-of-period shape with a single weekday.
 	if (weekdays.length !== 1 || (position !== 1 && position !== -1)) return raw
 	const weekdayMatch = /^(MO|TU|WE|TH|FR|SA|SU)$/.exec(weekdays[0])
 	if (weekdayMatch === null) return raw
@@ -346,9 +310,6 @@ function humanizeWeekly(raw: string, parsed: ParsedRule, suffix: string): string
 		const phrase = phraseByday(parts.get('BYDAY') ?? '')
 		if (phrase === null) return raw
 		const days = joinPhraseList(phrase.items)
-		// "Every Monday, Wednesday and Friday" (plain list) or "Every second
-		// Monday" (ordinals); with an interval the week count leads and the
-		// days attach with "on".
 		if (phrase.allOrdinal) {
 			return interval > 1 ? `Every ${interval} weeks on the ${days}${suffix}` : `Every ${days}${suffix}`
 		}
@@ -373,8 +334,6 @@ function humanizeMonthly(raw: string, parsed: ParsedRule, suffix: string): strin
 		return `${base} on ${dayPhrase}${suffix}`
 	}
 	if (shaping.length === 1 && shaping[0] === 'BYDAY') {
-		// A plain weekday under MONTHLY means "every matching weekday of the month",
-		// which reads awkwardly; only ordinals ("second Monday") get phrased.
 		const phrase = phraseByday(parts.get('BYDAY') ?? '')
 		if (phrase === null || !phrase.allOrdinal) return raw
 		return `${base} on the ${joinPhraseList(phrase.items)}${suffix}`
@@ -401,8 +360,6 @@ function humanizeYearly(raw: string, parsed: ParsedRule, suffix: string): string
 	return raw
 }
 
-// The four frequencies whose phrasing is the bare "Every N unit" shape (R4 §3:
-// sub-daily phrasers mirror the daily/weekly structure; any BY part forces raw).
 const SIMPLE_FREQ_UNITS: Record<string, [string, string]> = {
 	DAILY: ['day', 'days'],
 	HOURLY: ['hour', 'hours'],
@@ -410,9 +367,6 @@ const SIMPLE_FREQ_UNITS: Record<string, [string, string]> = {
 	SECONDLY: ['second', 'seconds'],
 }
 
-// Human-readable phrase for a stored (canonical) rule, per design 7.3: the preset
-// grammar plus the nearby #1369 wishlist shapes; anything exotic falls back to the
-// raw rule string. Pure function; English by design (i18n phrase is a follow-up).
 export function humanizeRepeatRule(rule: string): string {
 	const raw = (rule ?? '').trim()
 	const parsed = parseRuleParts(raw)
@@ -433,20 +387,14 @@ export function humanizeRepeatRule(rule: string): string {
 	return humanizeYearly(raw, parsed, suffix)
 }
 
-// A task repeats when any of the three recurrence knobs is set; shared by the icon
-// surfaces (design 7.3) so KanbanCard, list rows and the detail view agree.
 export function isRepeatingTask(task: {repeat_after?: number, repeat_mode?: number, repeat_rule?: string}): boolean {
 	return (task.repeat_after ?? 0) > 0
 		|| task.repeat_mode === TASK_REPEAT_MODES.REPEAT_MODE_MONTH
 		|| (task.repeat_rule ?? '') !== ''
 }
 
-// Translator shape accepted by repeatTooltipContent; the global-scope `t` from
-// useI18n() satisfies it (vue-i18n runs without key schema typing).
 export type RepeatRuleTranslator = (key: string, named?: Record<string, unknown>, choices?: number) => string
 
-// Tooltip/summary text for the repeat indicator: the humanized rule for rule tasks,
-// the legacy summary otherwise (design 7.3); mirrors TaskDetailView repeatSummary.
 export function repeatTooltipContent(task: {repeat_after?: number, repeat_mode?: number, repeat_rule?: string}, t: RepeatRuleTranslator): string {
 	const rule = task.repeat_rule ?? ''
 	if (rule !== '') {
@@ -476,12 +424,7 @@ const SECONDS_PER_HOUR = SECONDS_PER_MINUTE * 60
 const SECONDS_PER_DAY = SECONDS_PER_HOUR * 24
 const SECONDS_PER_WEEK = SECONDS_PER_DAY * 7
 
-// Client port of the backend pkg/recurrence.LegacyIntervalToRRule (R5.1), which is
-// itself the lifted CalDAV export mapping: week > day > hour > minute > second
-// precedence, so every legacy repeat_after value maps to an exactly-equivalent
-// INTERVAL-only rule. Keeping the strings byte-identical to the backend is what
-// makes export == import == migrate-on-edit a fixed point (R4 section 4).
-// A non-positive interval is not a repeating state and maps to the empty string.
+// Client port of pkg/recurrence.LegacyIntervalToRRule: byte-identical output keeps export == import == migrate-on-edit a fixed point.
 export function legacyIntervalToRule(seconds: number): string {
 	if (!Number.isFinite(seconds) || seconds <= 0) return ''
 	const value = Math.trunc(seconds)
@@ -492,11 +435,7 @@ export function legacyIntervalToRule(seconds: number): string {
 	return `FREQ=SECONDLY;INTERVAL=${value}`
 }
 
-// The stored due day for the mode-1 migration mapping, or null for a zero/unset/
-// unparseable due date. The API serializes the Go zero time as 0001-01-01; real due
-// dates are never that early, so the year floor is the zero-date guard. The day is
-// taken in UTC because the backend migration reads the stored UTC timestamp's day
-// (R1 D9: canonical UNPADDED BYMONTHDAY; zero due -> plain FREQ=MONTHLY).
+// The 1970 floor rejects the API's Go zero time (serialized 0001-01-01); the day comes from UTC to match the backend migration.
 function legacyDueDay(dueDate?: string): number | null {
 	if (!dueDate) return null
 	const parsed = new Date(dueDate)
@@ -504,12 +443,7 @@ function legacyDueDay(dueDate?: string): number | null {
 	return parsed.getUTCDate()
 }
 
-// Migrate-on-edit conversion (R4 section 4): the rule an existing task's legacy
-// recurrence fields map to, or '' when the task carries no recurrence. Mirrors the
-// server backfill migration (pkg/migration 20261214234916): mode 1 anchors on the
-// stored due day with RFC skip semantics (R1 D1 ruling: BYMONTHDAY, unpadded),
-// modes 0/2 use the interval mapping. An already-set rule always wins (dual-write
-// shape: the rule supersedes the legacy fields).
+// Client mirror of the server backfill migration (pkg/migration 20261214234916): keep both sides in sync.
 export function legacyTaskToRule(task: {repeat_after?: number, repeat_mode?: number, repeat_rule?: string, due_date?: string}): string {
 	const existing = (task.repeat_rule ?? '').trim()
 	if (existing !== '') return existing
@@ -530,12 +464,6 @@ const QUICK_ADD_FREQUENCIES: Record<string, string> = {
 	years: 'YEARLY',
 }
 
-// Quick-add {amount, type} -> RRULE mapper (R4 section 5): the magic-prefix surface
-// writes repeat_rule directly instead of the legacy repeat_after seconds, so quick-add
-// and the editor share one recurrence concept. Monthly maps to FREQ=MONTHLY with no
-// repeat_mode=1 ("Monthly disappears" as an anchor; the rule carries the semantics).
-// The parser only produces hours..years (plus the collapsed biennially/semiannually
-// amounts); the seconds/minutes entries keep the mapping total for hand-built input.
 export function repeatsToRule(repeats: IRepeatAfter | null | undefined): string {
 	if (!repeats || !Number.isFinite(repeats.amount) || repeats.amount <= 0) return ''
 	const freq = QUICK_ADD_FREQUENCIES[repeats.type]
