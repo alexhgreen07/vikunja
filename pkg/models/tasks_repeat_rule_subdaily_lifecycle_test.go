@@ -28,6 +28,38 @@ import (
 	"xorm.io/xorm"
 )
 
+// createRepeatRuleTask creates a task carrying rule with the given due date
+// and repeat mode, committed to the fixture database. Shared harness for the
+// sub-daily lifecycle/exhaustion tests (relocated here from the deleted
+// tasks_repeat_rule_lifecycle_test.go per S1 option O1, Alex ruling
+// 2026-12-16).
+func createRepeatRuleTask(t *testing.T, s *xorm.Session, u *user.User, title, rule string, due time.Time, mode TaskRepeatMode) int64 {
+	t.Helper()
+	task := &Task{Title: title, ProjectID: 1, RepeatRule: rule, DueDate: due, RepeatMode: mode}
+	require.NoError(t, task.Create(s, u))
+	require.NoError(t, s.Commit())
+	return task.ID
+}
+
+// markRepeatRuleTaskDone flips exactly the done field, mirroring the API's
+// PATCH {"done": true}: updateDone re-schedules the task and the re-add block
+// in updateSingleTaskInViews persists the rewritten dates.
+func markRepeatRuleTaskDone(t *testing.T, s *xorm.Session, u *user.User, taskID int64) {
+	t.Helper()
+	updates := &Task{ID: taskID, Done: true}
+	_, err := updateTasks(s, u, updates, []int64{taskID}, []string{"done"})
+	require.NoError(t, err)
+	require.NoError(t, s.Commit())
+}
+
+// loadRepeatRuleTask reloads the task from storage.
+func loadRepeatRuleTask(t *testing.T, s *xorm.Session, u *user.User, taskID int64) *Task {
+	t.Helper()
+	task := &Task{ID: taskID}
+	require.NoError(t, task.ReadOne(s, u))
+	return task
+}
+
 // TestTaskRepeatRule_SubDailyDSTLifecycle pins the R2 sub-daily contract one
 // layer up from the pure engine: a sub-daily rule task completed through the
 // model layer (the updateTasks path the API uses for {"done": true} PATCHes)
