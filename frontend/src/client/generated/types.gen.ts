@@ -2496,13 +2496,17 @@ export type Task = {
     };
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
      */
     repeat_after?: number;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * Preferred recurrence field. RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
@@ -2842,13 +2846,17 @@ export type TaskReadOneBody = {
     };
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
      */
     repeat_after?: number;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * Preferred recurrence field. RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
@@ -3570,13 +3578,17 @@ export type TrashedTask = {
     };
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
      */
     repeat_after?: number;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * Preferred recurrence field. RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The requesting user's subscription to this task. Read-only here; use the subscription endpoints to change it. Only present when reading a single task.
@@ -5270,13 +5282,17 @@ export type TaskWritable = {
     project_id?: number;
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
      */
     repeat_after?: number;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * Preferred recurrence field. RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The task title. This is what you'll see in the project.
@@ -5375,13 +5391,17 @@ export type TaskReadOneBodyWritable = {
     project_id?: number;
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
      */
     repeat_after?: number;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * Preferred recurrence field. RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The task title. This is what you'll see in the project.
@@ -5636,13 +5656,17 @@ export type TrashedTaskWritable = {
     project_id?: number;
     reminders?: Array<TaskReminder> | null;
     /**
-     * The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount.
      */
     repeat_after?: number;
     /**
-     * How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
+     * [Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date.
      */
     repeat_mode?: number;
+    /**
+     * Preferred recurrence field. RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set.
+     */
+    repeat_rule?: string;
     start_date?: string;
     /**
      * The task title. This is what you'll see in the project.

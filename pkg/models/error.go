@@ -829,6 +829,36 @@ func (err ErrInvalidTaskRepeatInterval) HTTPError() web.HTTPError {
 	}
 }
 
+// ErrInvalidTaskRepeatRule represents an error where the provided task
+// repeat rule (RRULE) is not valid or conflicts with the task's other
+// recurrence fields.
+type ErrInvalidTaskRepeatRule struct {
+	Rule   string
+	Reason string
+}
+
+// IsErrInvalidTaskRepeatRule checks if an error is ErrInvalidTaskRepeatRule.
+func IsErrInvalidTaskRepeatRule(err error) bool {
+	_, ok := err.(ErrInvalidTaskRepeatRule)
+	return ok
+}
+
+func (err ErrInvalidTaskRepeatRule) Error() string {
+	return fmt.Sprintf("Invalid task repeat rule. [Reason: %s]", err.Reason)
+}
+
+// ErrCodeInvalidTaskRepeatRule holds the unique world-error code of this error.
+const ErrCodeInvalidTaskRepeatRule = 4043
+
+// HTTPError holds the http error description.
+func (err ErrInvalidTaskRepeatRule) HTTPError() web.HTTPError {
+	return web.HTTPError{
+		HTTPCode: http.StatusBadRequest,
+		Code:     ErrCodeInvalidTaskRepeatRule,
+		Message:  fmt.Sprintf("The task repeat rule is not valid: %s", err.Reason),
+	}
+}
+
 // ErrInvalidBulkTaskCreationCount represents an error where a bulk task creation request has no tasks or more than the maximum.
 type ErrInvalidBulkTaskCreationCount struct {
 	Count int

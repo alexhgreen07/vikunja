@@ -33,6 +33,7 @@ import (
 	"code.vikunja.io/api/pkg/events"
 	"code.vikunja.io/api/pkg/files"
 	"code.vikunja.io/api/pkg/log"
+	"code.vikunja.io/api/pkg/recurrence"
 	"code.vikunja.io/api/pkg/user"
 	"code.vikunja.io/api/pkg/utils"
 	"code.vikunja.io/api/pkg/web"
@@ -66,13 +67,45 @@ func validateRepeatAfter(repeatAfter int64) error {
 	return nil
 }
 
+// validateRepeatRule enforces the rules on the repeat_rule field: an empty
+// rule means legacy behavior; a non-empty rule is validated and normalized
+// in place by the recurrence package. When a rule is set it supersedes the
+// legacy repeat_after/repeat_mode fields everywhere - recurrence engine,
+// CalDAV export, API - including repeat_mode 1, which the automatic
+// migration dual-writes (R3 Fix A): the legacy fields stay untouched as the
+// fallback should the rule ever be cleared, so accepting the combination is
+// what keeps migrated monthly tasks editable (the update flow validates the
+// merged state, which carries both fields from storage).
+func validateRepeatRule(t *Task) error {
+	if t.RepeatRule == "" {
+		return nil
+	}
+
+	normalized, err := recurrence.Validate(t.RepeatRule)
+	if err != nil {
+		reason := err.Error()
+		var invalidRule recurrence.ErrInvalidRRule
+		if errors.As(err, &invalidRule) {
+			reason = invalidRule.Reason
+		}
+		return ErrInvalidTaskRepeatRule{Rule: t.RepeatRule, Reason: reason}
+	}
+
+	t.RepeatRule = normalized
+	return nil
+}
+
 // validateTaskForCreation holds the model-level rules; the `valid:` tags are enforced at the API boundary only, sparing internal callers which just copy data.
 func validateTaskForCreation(t *Task) error {
 	if t.Title == "" {
 		return ErrTaskCannotBeEmpty{}
 	}
 
-	return validateRepeatAfter(t.RepeatAfter)
+	if err := validateRepeatAfter(t.RepeatAfter); err != nil {
+		return err
+	}
+
+	return validateRepeatRule(t)
 }
 
 const MaxTaskTitleLength = 1000
@@ -109,9 +142,11 @@ type Task struct {
 	// An array of reminders that are associated with this task.
 	Reminders []*TaskReminder `xorm:"-" json:"reminders"`
 	// An amount in seconds this task repeats itself. If this is set, when marking the task as done, it will mark itself as "undone" and then increase all remindes and the due date by its amount.
-	RepeatAfter int64 `xorm:"bigint INDEX null" json:"repeat_after" valid:"range(0|9223372036854775807)" doc:"The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount."`
+	RepeatAfter int64 `xorm:"bigint INDEX null" json:"repeat_after" valid:"range(0|9223372036854775807)" doc:"[Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] The interval in seconds this task repeats. When set, marking the task done re-opens it and bumps its reminders and due date by this amount."`
 	// Can have three possible values which will trigger when the task is marked as done: 0 = repeats after the amount specified in repeat_after, 1 = repeats all dates each months (ignoring repeat_after), 3 = repeats from the current date rather than the last set date.
-	RepeatMode TaskRepeatMode `xorm:"not null default 0" json:"repeat_mode" doc:"How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date."`
+	RepeatMode TaskRepeatMode `xorm:"not null default 0" json:"repeat_mode" doc:"[Deprecated: legacy recurrence; prefer repeat_rule. Retained for backward compatibility and rollback; repeat_rule takes precedence when set.] How the task repeats when marked done: 0 = after repeat_after seconds, 1 = monthly (ignores repeat_after), 2 = from the current date rather than the last set date."`
+	// The RRULE value defining when this repeating task re-opens after being marked done. Validated and stored in canonical form; empty means the legacy repeat_after/repeat_mode fields are used.
+	RepeatRule string `xorm:"TEXT null" json:"repeat_rule" doc:"Preferred recurrence field. RRULE value (RFC 5545, without the RRULE: prefix) defining when this repeating task re-opens after being marked done. Empty means the task uses the legacy repeat_after/repeat_mode fields. Takes precedence over them when set."`
 	// The task priority. Can be anything you want, it is possible to sort by this later.
 	Priority int64 `xorm:"bigint null" json:"priority"`
 	// When this task starts.
@@ -238,7 +273,8 @@ func (t *Task) GetFrontendURL() string {
 }
 
 func (t *Task) isRepeating() bool {
-	return t.RepeatAfter > 0 ||
+	return t.RepeatRule != "" ||
+		t.RepeatAfter > 0 ||
 		t.RepeatMode == TaskRepeatModeMonth
 }
 
@@ -1476,6 +1512,7 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 		"project_id",
 		"bucket_id",
 		"repeat_mode",
+		"repeat_rule",
 		"cover_image_attachment_id",
 	}
 
@@ -1544,6 +1581,9 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 		if !fieldSet["repeat_mode"] {
 			t.RepeatMode = ot.RepeatMode
 		}
+		if !fieldSet["repeat_rule"] {
+			t.RepeatRule = ot.RepeatRule
+		}
 		if !fieldSet["cover_image_attachment_id"] {
 			t.CoverImageAttachmentID = ot.CoverImageAttachmentID
 		}
@@ -1563,6 +1603,10 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 	}
 
 	if err := validateRepeatAfter(t.RepeatAfter); err != nil {
+		return err
+	}
+
+	if err := validateRepeatRule(t); err != nil {
 		return err
 	}
 
@@ -1782,6 +1826,10 @@ func (t *Task) updateSingleTaskInViews(s *xorm.Session, a web.Auth, fields []str
 	// Repeat after
 	if t.RepeatAfter == 0 {
 		ot.RepeatAfter = 0
+	}
+	// Repeat rule
+	if t.RepeatRule == "" {
+		ot.RepeatRule = ""
 	}
 	// Start date
 	if t.StartDate.IsZero() {
@@ -2150,6 +2198,100 @@ func setTaskDatesFromCurrentDateRepeat(oldTask, newTask *Task) {
 	newTask.Done = false
 }
 
+// setTaskDatesRuleRepeat re-opens a task whose repeat_rule is set, computing
+// the next occurrence with the recurrence engine (design 4.1); updateDone
+// selects it when RepeatRule is non-empty, superseding the legacy
+// repeat_after/repeat_mode fields (design 3.2).
+//
+// The anchor is the due date (mode 0) or now (mode 2 / no due date); the
+// walk lands on the first occurrence strictly after now (catch-up, not
+// replay). An exhausted rule leaves the task done, dates untouched.
+// Reminders and start/end delta-shift by newDue.Sub(oldDue), keeping their
+// relative offsets; a rule task without a due date still advances its
+// travelling dates on completion (R3 Fix B): mode 0 shifts by next-now,
+// mode 2 re-anchors start absolutely to next (R1 D7 refinement). An invalid
+// rule found in storage (the API rejects it at write time) is logged and the
+// task stays done rather than guessing a schedule.
+func setTaskDatesRuleRepeat(oldTask, newTask *Task) {
+	now := time.Now()
+
+	anchor := oldTask.DueDate
+	if anchor.IsZero() || oldTask.RepeatMode == TaskRepeatModeFromCurrentDate {
+		anchor = now
+	}
+
+	next, exhausted, err := recurrence.NextAfter(oldTask.RepeatRule, anchor, now)
+	if err != nil {
+		log.Errorf("[RECURRENCE] task %d has an invalid repeat_rule %q and stays done: %v", oldTask.ID, oldTask.RepeatRule, err)
+		return
+	}
+	if exhausted {
+		// The rule ran out: Done stays true, no date changes.
+		return
+	}
+
+	if oldTask.DueDate.IsZero() {
+		// No due date means no delta reference for the due date itself,
+		// but the legacy completion paths still advance the travelling
+		// dates (R3 Fix B): the recurring-executor cycle clock IS
+		// start_date, so a due-date-less rule task must advance it on
+		// completion the way legacy setTaskDatesDefault does.
+		//
+		// mode 0 (and the exotic mode-1 no-due shape): shift start/end/
+		// reminders by delta = next-now. Exact legacy parity for the
+		// normal cycle (completion within one interval of the dates); a
+		// date left unattended for multiple intervals advances one
+		// interval per completion instead of the legacy multi-interval
+		// catch-up (registered divergence, R1 D7 - the card stays
+		// past-dated and the tooling parks it for review).
+		//
+		// mode 2 (FromCurrentDate): legacy re-anchors start absolutely
+		// to now+interval, so the exact-parity form is start := next
+		// (R1 D7 refinement); end keeps its offset from start.
+		newTask.Reminders = oldTask.Reminders
+		delta := next.Sub(now)
+		if oldTask.RepeatMode == TaskRepeatModeFromCurrentDate {
+			if !oldTask.StartDate.IsZero() {
+				newTask.StartDate = next
+				if !oldTask.EndDate.IsZero() {
+					newTask.EndDate = shiftTime(oldTask.EndDate, oldTask.StartDate, next)
+				}
+			} else if !oldTask.EndDate.IsZero() {
+				newTask.EndDate = next
+			}
+		} else {
+			if !oldTask.StartDate.IsZero() {
+				newTask.StartDate = oldTask.StartDate.Add(delta)
+			}
+			if !oldTask.EndDate.IsZero() {
+				newTask.EndDate = oldTask.EndDate.Add(delta)
+			}
+		}
+		for _, r := range newTask.Reminders {
+			r.Reminder = r.Reminder.Add(delta)
+		}
+		newTask.Done = false
+		return
+	}
+
+	newTask.DueDate = next
+	delta := next.Sub(oldTask.DueDate)
+
+	newTask.Reminders = oldTask.Reminders
+	for _, r := range newTask.Reminders {
+		r.Reminder = r.Reminder.Add(delta)
+	}
+
+	if !oldTask.StartDate.IsZero() {
+		newTask.StartDate = oldTask.StartDate.Add(delta)
+	}
+	if !oldTask.EndDate.IsZero() {
+		newTask.EndDate = oldTask.EndDate.Add(delta)
+	}
+
+	newTask.Done = false
+}
+
 // shiftTime moves t by the same offset that takes from to to.
 // time.Time.Sub saturates at ~292 years, so for larger spans the offset is
 // applied as whole years plus a small remainder instead of one Duration.
@@ -2187,13 +2329,20 @@ func updateDone(oldTask *Task, newTask *Task) (updateDoneAt bool) {
 	doneStatusChanged := oldTask.Done != newTask.Done
 
 	if !oldTask.Done && newTask.Done {
-		switch oldTask.RepeatMode {
-		case TaskRepeatModeMonth:
-			setTaskDatesMonthRepeat(oldTask, newTask)
-		case TaskRepeatModeFromCurrentDate:
-			setTaskDatesFromCurrentDateRepeat(oldTask, newTask)
-		case TaskRepeatModeDefault:
-			setTaskDatesDefault(oldTask, newTask)
+		if oldTask.RepeatRule != "" {
+			// A stored rule supersedes the legacy interval fields for
+			// recurrence (design 3.2); they stay untouched as the fallback
+			// should the rule ever be cleared.
+			setTaskDatesRuleRepeat(oldTask, newTask)
+		} else {
+			switch oldTask.RepeatMode {
+			case TaskRepeatModeMonth:
+				setTaskDatesMonthRepeat(oldTask, newTask)
+			case TaskRepeatModeFromCurrentDate:
+				setTaskDatesFromCurrentDateRepeat(oldTask, newTask)
+			case TaskRepeatModeDefault:
+				setTaskDatesDefault(oldTask, newTask)
+			}
 		}
 
 		// A recurring task reopens for its next occurrence, so its checklist starts fresh.
