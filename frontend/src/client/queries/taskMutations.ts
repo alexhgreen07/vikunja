@@ -58,6 +58,7 @@ const writableFields = [
 	'percent_done',
 	'repeat_after',
 	'repeat_mode',
+	'repeat_rule',
 	'is_favorite',
 	'bucket_id',
 	'project_id',
